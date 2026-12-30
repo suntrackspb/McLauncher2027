@@ -287,7 +287,8 @@ label {
 
 input[type="text"],
 input[type="password"],
-input[type="number"] {
+input[type="number"],
+#resolution {
   padding: 10px 12px;
   border: none;
   background: #000;
@@ -300,6 +301,7 @@ input[type="number"] {
 
 input::placeholder { color: #70707f; }
 
+#resolution:focus,
 input:focus-visible,
 input:focus {
   outline: none;
@@ -726,6 +728,25 @@ input:focus {
   gap: 18px;
   overflow-y: auto;
 }
+
+#settings-status {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+#settings-status.error { color: var(--danger); }
+#ram-value { color: var(--xp); }
+#resolution { color-scheme: dark; cursor: pointer; }
+
+#custom-resolution:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+#custom-resolution input { min-width: 0; }
+#custom-resolution input:invalid { box-shadow: 0 0 0 2px var(--danger); }
 
 input[type="range"] { width: 100%; accent-color: var(--xp); }
 

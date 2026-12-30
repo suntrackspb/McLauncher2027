@@ -37,7 +37,18 @@ function openPanel(id) {
   document.getElementById("overlay").classList.add("visible");
 }
 
-function closeAllPanels() {
+async function closeAllPanels() {
+  if (document.getElementById("panel-settings").classList.contains("open")) {
+    if (settingsWrite) await settingsWrite;
+    if (Object.keys(pendingSettings).length) {
+      if (!confirm("Не удалось сохранить настройки. Закрыть без несохранённых изменений?")) {
+        saveChanges({});
+        return;
+      }
+      pendingSettings = {};
+    }
+    if (invalidSize() && !confirm("Размер окна указан неверно. Оставить последний сохранённый размер?")) return;
+  }
   document.querySelectorAll(".side-panel").forEach((el) => el.classList.remove("open"));
   document.getElementById("overlay").classList.remove("visible");
 }
@@ -416,33 +427,120 @@ async function deleteTexture(kind, button) {
 
 // --- настройки ---
 
-async function loadSettingsIntoPanel() {
-  const settings = await window.pywebview.api.get_settings();
-  document.getElementById("input-ram").value = settings.ram_mb;
-  document.getElementById("ram-value").textContent = settings.ram_mb;
-  document.getElementById("input-width").value = settings.resolution_width;
-  document.getElementById("input-height").value = settings.resolution_height;
-  document.getElementById("input-fullscreen").checked = Boolean(settings.fullscreen);
-  document.getElementById("input-java-path").value = settings.java_path;
-  document.getElementById("input-jvm-args").value = settings.jvm_arguments_extra;
-  document.getElementById("input-game-args").value = settings.game_arguments_extra;
-  document.getElementById("input-debug").checked = Boolean(settings.debug);
+const resolution = document.getElementById("resolution");
+const customSize = document.getElementById("custom-resolution");
+const widthInput = document.getElementById("input-width");
+const heightInput = document.getElementById("input-height");
+const settingsFields = {
+  "input-ram": "ram_mb",
+  "input-fullscreen": "fullscreen",
+  "input-java-path": "java_path",
+  "input-jvm-args": "jvm_arguments_extra",
+  "input-game-args": "game_arguments_extra",
+  "input-debug": "debug",
+};
+
+let pendingSettings = {};
+let settingsWrite = null;
+
+function invalidSize() {
+  return !customSize.hidden && (!widthInput.validity.valid || !heightInput.validity.valid);
 }
 
-async function saveSettingsFromPanel() {
-  const payload = {
-    ram_mb: Number(document.getElementById("input-ram").value),
-    resolution_width: Number(document.getElementById("input-width").value),
-    resolution_height: Number(document.getElementById("input-height").value),
-    fullscreen: document.getElementById("input-fullscreen").checked,
-    java_path: document.getElementById("input-java-path").value.trim(),
-    jvm_arguments_extra: document.getElementById("input-jvm-args").value.trim(),
-    game_arguments_extra: document.getElementById("input-game-args").value.trim(),
-    debug: document.getElementById("input-debug").checked,
-  };
-  // Пустые/кривые числа мост заменит прежними значениями или зажмёт в границы.
-  await window.pywebview.api.save_settings(payload);
-  closeAllPanels();
+function settingsStatus(message, error = false) {
+  const status = document.getElementById("settings-status");
+  status.textContent = message;
+  status.classList.toggle("error", error);
+}
+
+async function loadSettingsIntoPanel() {
+  const settings = await window.pywebview.api.get_settings();
+  for (const [id, key] of Object.entries(settingsFields)) {
+    const field = document.getElementById(id);
+    if (field.type === "checkbox") field.checked = settings[key];
+    else field.value = settings[key];
+  }
+  document.getElementById("ram-value").textContent = settings.ram_mb;
+  widthInput.value = settings.resolution_width;
+  heightInput.value = settings.resolution_height;
+  resolution.value = widthInput.value + "x" + heightInput.value;
+  if (!resolution.value) resolution.value = "custom";
+  customSize.hidden = resolution.value !== "custom";
+  settingsStatus("Автосохранение включено");
+}
+
+// Мост читает и перезаписывает весь конфиг. Выполняем записи по очереди,
+// объединяя новые изменения, пока предыдущая запись ещё идёт.
+function saveChanges(changes) {
+  Object.assign(pendingSettings, changes);
+  if (!settingsWrite) {
+    settingsWrite = flushSettings().finally(() => { settingsWrite = null; });
+  }
+}
+
+async function flushSettings() {
+  settingsStatus("Сохраняем…");
+  while (Object.keys(pendingSettings).length) {
+    const changes = pendingSettings;
+    pendingSettings = {};
+    try {
+      await window.pywebview.api.save_settings(changes);
+    } catch {
+      pendingSettings = { ...changes, ...pendingSettings };
+      settingsStatus("Ошибка записи настроек", true);
+      return;
+    }
+  }
+  if (invalidSize()) showSizeError();
+  else settingsStatus("Сохранено");
+}
+
+function showSizeError() {
+  const field = widthInput.validity.valid ? heightInput : widthInput;
+  const name = field === widthInput ? "Ширина" : "Высота";
+  settingsStatus(name + " от " + field.min + " до " + field.max + " пикс.", true);
+}
+
+function saveSize() {
+  if (invalidSize()) return showSizeError();
+  saveChanges({
+    resolution_width: widthInput.valueAsNumber,
+    resolution_height: heightInput.valueAsNumber,
+  });
+}
+
+function initSettings() {
+  resolution.addEventListener("change", () => {
+    customSize.hidden = resolution.value !== "custom";
+    if (!customSize.hidden) {
+      widthInput.focus();
+      widthInput.select();
+      return;
+    }
+    [widthInput.value, heightInput.value] = resolution.value.split("x");
+    saveSize();
+  });
+  customSize.addEventListener("input", saveSize);
+
+  for (const [id, key] of Object.entries(settingsFields)) {
+    const field = document.getElementById(id);
+    field.addEventListener("input", () => {
+      if (field.type === "range") {
+        document.getElementById("ram-value").textContent = field.value;
+        saveChanges({ [key]: field.valueAsNumber });
+      } else {
+        saveChanges({ [key]: field.type === "checkbox" ? field.checked : field.value.trim() });
+      }
+    });
+  }
+
+  document.getElementById("btn-browse-java").addEventListener("click", async () => {
+    const path = await window.pywebview.api.browse_java_path();
+    if (path) {
+      document.getElementById("input-java-path").value = path;
+      saveChanges({ java_path: path });
+    }
+  });
 }
 
 // --- инициализация после готовности pywebview.api ---
@@ -546,18 +644,7 @@ function initEventHandlers() {
   });
   document.getElementById("overlay").addEventListener("click", closeAllPanels);
 
-  document.getElementById("input-ram").addEventListener("input", (event) => {
-    document.getElementById("ram-value").textContent = event.target.value;
-  });
-
-  document.getElementById("btn-save-settings").addEventListener("click", saveSettingsFromPanel);
-
-  document.getElementById("btn-browse-java").addEventListener("click", async () => {
-    const path = await window.pywebview.api.browse_java_path();
-    if (path) {
-      document.getElementById("input-java-path").value = path;
-    }
-  });
+  initSettings();
 
   document.getElementById("btn-play").addEventListener("click", async () => {
     if (gameRunning) {

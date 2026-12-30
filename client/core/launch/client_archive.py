@@ -5,7 +5,7 @@ import json
 import re
 import shutil
 import stat
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -15,6 +15,16 @@ import requests
 
 from core.launch.options_builder import ServerProfile
 from core.loaders.base import ProgressReporter
+
+# ZIPs built on macOS and Linux must also be safe to unpack on Windows.
+try:
+    from ntpath import isreserved as _is_reserved
+except ImportError:  # Python 3.12
+    from pathlib import PureWindowsPath
+
+    def _is_reserved(part: str) -> bool:
+        return PureWindowsPath(part).is_reserved()
+
 
 _GAME_ENTRIES = {
     "mods", "config", "defaultconfigs", "kubejs", "scripts", "resourcepacks",
@@ -91,7 +101,7 @@ def _extract(archive: Path, staging: Path) -> Path:
                     part in {"", ".", ".."}
                     or part.endswith((".", " "))
                     or any(char in '\\:<>"|?*' or ord(char) < 32 for char in part)
-                    or PureWindowsPath(part).is_reserved()
+                    or _is_reserved(part)
                     for part in parts
                 ):
                     raise ClientArchiveError("В ZIP есть недопустимый путь или специальный файл")

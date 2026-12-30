@@ -86,6 +86,17 @@ def test_invalid_zip_cannot_replace_the_existing_game(monkeypatch, tmp_path):
     assert sorted(game.parent.iterdir()) == [game]
 
 
+@pytest.mark.parametrize("entry", ["mods/CON.jar", "config/lpt1/options.json", "mods/nUl.txt"])
+def test_windows_device_names_are_rejected_on_every_platform(monkeypatch, tmp_path, entry):
+    game = tmp_path / "minecraft"
+    _serve_zip(monkeypatch, {entry: "invalid"})
+
+    with pytest.raises(client_archive.ClientArchiveError, match="недопустимый путь"):
+        client_archive.install_client_archive("https://example.test/pack.zip", game)
+
+    assert not game.exists()
+
+
 def test_reinstall_keeps_a_copy_of_the_previous_game(monkeypatch, tmp_path):
     game = tmp_path / "instance" / "minecraft"
     game.mkdir(parents=True)

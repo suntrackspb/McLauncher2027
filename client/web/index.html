@@ -111,26 +111,43 @@
   <!-- Панель настроек -->
   <aside id="panel-settings" class="side-panel">
     <div class="side-panel-header">
-      <h2>Настройки</h2>
-      <button class="icon-btn close-btn" data-close="panel-settings"></button>
+      <div>
+        <h2>Настройки</h2>
+        <div id="settings-status" role="status">Автосохранение включено</div>
+      </div>
+      <button class="icon-btn close-btn" data-close="panel-settings" aria-label="Закрыть настройки"></button>
     </div>
     <div class="side-panel-body">
-      <label>Оперативная память: <span id="ram-value">4096</span> МБ
+      <label><span>Оперативная память · <strong id="ram-value">4096</strong> МБ</span>
         <input type="range" id="input-ram" min="1024" max="16384" step="512" value="4096" />
       </label>
-      <label>Ширина окна
-        <input type="number" id="input-width" min="800" max="7680" value="1280" />
+      <label>Размер окна игры
+        <select id="resolution">
+          <option value="1024x768">1024 × 768</option>
+          <option value="1280x720">1280 × 720</option>
+          <option value="1366x768">1366 × 768</option>
+          <option value="1600x900">1600 × 900</option>
+          <option value="1920x1080">1920 × 1080</option>
+          <option value="2560x1440">2560 × 1440</option>
+          <option value="3840x2160">3840 × 2160</option>
+          <option value="custom">Свой размер</option>
+        </select>
       </label>
-      <label>Высота окна
-        <input type="number" id="input-height" min="600" max="4320" value="720" />
-      </label>
+      <div id="custom-resolution" hidden>
+        <label>Ширина, пикс.
+          <input type="number" id="input-width" min="320" max="7680" required />
+        </label>
+        <label>Высота, пикс.
+          <input type="number" id="input-height" min="240" max="4320" required />
+        </label>
+      </div>
       <label class="checkbox-row">
         <input type="checkbox" id="input-fullscreen" />
         Полноэкранный режим
       </label>
       <label>Путь к Java (необязательно)
         <div class="input-with-button">
-          <input type="text" id="input-java-path" placeholder="Определится автоматически" />
+          <input type="text" id="input-java-path" placeholder="Автоматически" />
           <button id="btn-browse-java" class="btn btn-secondary" type="button">Обзор…</button>
         </div>
       </label>
@@ -144,7 +161,6 @@
         <input type="checkbox" id="input-debug" />
         Подробный лог запуска
       </label>
-      <button id="btn-save-settings" class="btn btn-secondary">Сохранить</button>
     </div>
   </aside>
 
