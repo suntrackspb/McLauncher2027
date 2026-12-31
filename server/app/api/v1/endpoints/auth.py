@@ -14,7 +14,8 @@ async def register(payload: RegisterRequest, db: AsyncSession = Depends(get_db))
     try:
         player = await auth_service.register(db, payload.username, payload.password)
     except ServiceError as exc:
-        raise HTTPException(status_code=400, detail=exc.message) from exc
+        status_code = 403 if exc.error_code == "FORBIDDEN" else 400
+        raise HTTPException(status_code=status_code, detail=exc.message) from exc
 
     return {"status": "OK", "username": player.username, "uuid": player.uuid}
 

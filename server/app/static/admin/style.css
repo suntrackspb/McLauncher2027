@@ -408,3 +408,25 @@ main { width: 100%; max-width: 940px; padding: 32px 36px 96px; }
   .diff li { grid-template-columns: 1fr; gap: 0; }
   .savebar { width: auto; margin: 0; flex-wrap: wrap; }
 }
+
+/* Пользователи */
+.registration, .player-row, .players-pages {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 12px;
+}
+.registration {
+  justify-content: space-between; padding: 16px; margin-bottom: 20px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.registration p { margin: 4px 0 0; }
+#registration-state.open { color: var(--moss); }
+#players-filter { width: auto; }
+.player-row { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.player-row > div { flex: 1 1 210px; min-width: 0; overflow-wrap: anywhere; }
+.player-row .mono { display: block; font-size: 12px; margin-top: 4px; }
+.players-pages { margin-top: 16px; }
+#players-count { margin-right: auto; }
+#player-info { display: grid; grid-template-columns: auto 1fr; gap: 10px 16px; margin: 20px 0; }
+#player-info dt { color: var(--muted); }
+#player-info dd { margin: 0; overflow-wrap: anywhere; }
+#player-actions { flex-wrap: wrap; gap: 8px; }
+#player-error:not(:empty) { margin-top: 12px; }

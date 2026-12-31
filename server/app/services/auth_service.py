@@ -13,6 +13,8 @@ from app.services.errors import ServiceError
 
 
 async def register(db: AsyncSession, username: str, password: str) -> Player:
+    if not await crud_player.registration_enabled(db):
+        raise ServiceError("Регистрация временно закрыта", error_code="FORBIDDEN")
     if not is_valid_username(username):
         raise ServiceError("Некорректное имя пользователя")
     if len(password) < 4:
@@ -35,4 +37,9 @@ async def login(db: AsyncSession, username: str, password: str) -> Player:
     if not player or not verify_password(password, player.password_hash):
         raise ServiceError("Неверный логин или пароль", error_code="FORBIDDEN")
 
-    return await crud_player.set_access_token(db, player, generate_access_token())
+    if player.is_blocked:
+        raise ServiceError("Аккаунт заблокирован", error_code="FORBIDDEN")
+    updated = await crud_player.set_access_token(db, player, generate_access_token())
+    if not updated:
+        raise ServiceError("Повторите вход", error_code="FORBIDDEN")
+    return updated

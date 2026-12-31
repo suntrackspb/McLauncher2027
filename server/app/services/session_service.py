@@ -62,10 +62,8 @@ async def join(db: AsyncSession, access_token: str, selected_profile: str, serve
         raise ServiceError("Bad arguments", error_code="IllegalArgumentException")
 
     player = await crud_player.get_by_uuid_and_token(db, selected_profile, access_token)
-    if not player:
+    if not player or not await crud_player.set_server_id(db, player, server_id):
         raise ServiceError("Invalid username or password", error_code="ForbiddenOperationException")
-
-    await crud_player.set_server_id(db, player, server_id)
 
 
 async def get_profile(db: AsyncSession, uuid: str) -> dict | None:

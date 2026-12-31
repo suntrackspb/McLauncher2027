@@ -99,7 +99,11 @@ function confirmDialog({ title, body, ok, danger = false }) {
 }
 
 function showScreen(name) {
-  if (name === "login") stopTimers();
+  if (name === "login") {
+    stopTimers();
+    $("dlg-player").close();
+    $("players-list").replaceChildren();
+  }
   $("screen-login").hidden = name !== "login";
   $("screen-main").hidden = name !== "main";
 }
@@ -1419,7 +1423,7 @@ async function testConnection() {
 
 // --- роутинг ---------------------------------------------------------------
 
-const PAGES = ["overview", "mods", "console", "properties", "settings"];
+const PAGES = ["overview", "mods", "players", "console", "properties", "settings"];
 let currentPage = null;
 
 async function route() {
@@ -1444,6 +1448,7 @@ async function route() {
     if (!state.props || state.props.error) loadProps();
     else renderProps();
   }
+  if (page === "players" && getToken()) refreshPlayers();
   if (page === "console") enterConsole();
   else leaveConsole();
   window.scrollTo(0, 0);
@@ -1471,6 +1476,7 @@ function onSegmented(id, fn) {
 }
 
 function init() {
+  initPlayers();
   fillLoaderSelects();
   $("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();

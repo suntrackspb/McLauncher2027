@@ -211,3 +211,63 @@ async def test_update_mod_validation_and_auth(client):
     assert (await client.patch(url, headers=headers, json={"loader": None})).status_code == 422
     assert (await client.patch(url, headers=headers, json={"mod_type": "bogus"})).status_code == 422
     assert (await client.patch("/api/v1/admin/mods/9999", headers=headers, json={"name": "n"})).status_code == 404
+
+
+async def test_manage_player(client):
+    base = "/api/v1/admin/players"
+    headers = {"Authorization": f"Bearer {await _admin_token(client)}"}
+    account = {"username": "Alex_one", "password": secrets.token_urlsafe()}
+    assert (await client.post("/api/v1/auth/register", json=account)).status_code == 201
+    login = (await client.post("/api/v1/auth/login", json=account)).json()
+    path = f"{base}/{login['UUID']}"
+    join = {"selectedProfile": login["UUID"], "accessToken": login["accessToken"], "serverId": "c" * 40}
+    check = {"username": account["username"], "serverId": join["serverId"]}
+    assert (await client.post("/api/v1/join", json=join)).status_code == 204
+    page = await client.get(base, params={"q": "ALEX_"}, headers=headers)
+    player = page.json()["items"][0]
+    assert player["has_token"] and not player["is_blocked"]
+    assert "password_hash" not in player and "access_token" not in player
+    assert join["accessToken"] not in page.text
+    for method, url, data in [
+        ("GET", base, None), ("PATCH", path, {"is_blocked": True}),
+        ("PUT", path + "/password", account), ("DELETE", path, None),
+        ("GET", base + "/registration", None), ("PUT", base + "/registration", {"enabled": False}),
+    ]:
+        assert (await client.request(method, url, json=data)).status_code == 401
+
+    for invalid in ("abc", "    ", "я" * 37):
+        res = await client.put(path + "/password", json={"password": invalid}, headers=headers)
+        assert res.status_code == 422 and invalid not in res.text
+    new = {**account, "password": secrets.token_urlsafe()}
+    reset = await client.put(path + "/password", json={"password": new["password"]}, headers=headers)
+    assert reset.status_code == 204 and not reset.content
+    assert (await client.get("/api/v1/hasJoined", params=check)).status_code == 204
+    assert (await client.post("/api/v1/join", json=join)).status_code == 403
+    assert (await client.post("/api/v1/auth/login", json=account)).status_code == 403
+    join["accessToken"] = (await client.post("/api/v1/auth/login", json=new)).json()["accessToken"]
+    assert (await client.post("/api/v1/join", json=join)).status_code == 204
+    assert (await client.patch(path, json={"is_blocked": True}, headers=headers)).status_code == 204
+    assert (await client.post("/api/v1/auth/login", json=new)).status_code == 403
+    assert (await client.get("/api/v1/hasJoined", params=check)).status_code == 204
+    assert (await client.get(base + "?blocked=false", headers=headers)).json()["total"] == 0
+    assert (await client.patch(path, json={"is_blocked": False}, headers=headers)).status_code == 204
+    assert (await client.post("/api/v1/join", json=join)).status_code == 403
+    assert (await client.post("/api/v1/auth/login", json=new)).status_code == 200
+    assert (await client.delete(path, headers=headers)).status_code == 204
+    assert (await client.delete(path, headers=headers)).status_code == 404
+    assert (await client.post("/api/v1/auth/login", json=new)).status_code == 403
+
+
+async def test_registration_switch(client):
+    path = "/api/v1/admin/players/registration"
+    headers = {"Authorization": f"Bearer {await _admin_token(client)}"}
+    existing = {"username": "Existing", "password": secrets.token_urlsafe()}
+    other = {**existing, "username": "Other"}
+    assert (await client.get(path, headers=headers)).json()["enabled"]
+    assert (await client.post("/api/v1/auth/register", json=existing)).status_code == 201
+    for enabled in (False, True):
+        assert (await client.put(path, headers=headers, json={"enabled": enabled})).status_code == 204
+        assert (await client.get(path, headers=headers)).json()["enabled"] is enabled
+        assert (await client.post("/api/v1/auth/login", json=existing)).status_code == 200
+        result = await client.post("/api/v1/auth/register", json=other)
+        assert result.status_code == (201 if enabled else 403)

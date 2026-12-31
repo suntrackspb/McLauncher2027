@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Unbounded:wght@500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=2" />
+  <link rel="stylesheet" href="style.css?v=3" />
 </head>
 <body>
   <section id="screen-login" class="login" hidden>
@@ -29,6 +29,7 @@
       <nav id="nav" aria-label="Разделы">
         <a href="#/overview" data-route="overview">Обзор</a>
         <a href="#/mods" data-route="mods">Моды <span class="nav-badge" id="nav-mods-badge"></span></a>
+        <a href="#/players" data-route="players">Пользователи</a>
         <a href="#/console" data-route="console">Консоль</a>
         <a href="#/properties" data-route="properties">Параметры игры</a>
         <a href="#/settings" data-route="settings">Подключение <span class="nav-badge warn" id="nav-settings-badge"></span></a>
@@ -53,6 +54,34 @@
       </header>
 
       <main>
+        <section class="page" data-page="players" hidden>
+          <div class="page-head">
+            <h1>Пользователи</h1>
+            <button type="button" class="btn btn-sm" id="players-refresh">Обновить</button>
+          </div>
+          <div class="registration">
+            <div>
+              <strong id="registration-state" role="status">Регистрация</strong>
+              <p class="muted small">Существующие игроки могут входить и при закрытой регистрации.</p>
+            </div>
+            <button id="registration-toggle" class="btn" disabled>Загрузка…</button>
+          </div>
+          <div class="toolbar">
+            <input id="players-search" type="search" maxlength="64" placeholder="Ник или UUID" aria-label="Поиск по нику или UUID" />
+            <select id="players-filter" aria-label="Статус аккаунта">
+              <option value="">Все аккаунты</option>
+              <option value="false">Активные</option>
+              <option value="true">Заблокированные</option>
+            </select>
+          </div>
+          <div id="players-list"></div>
+          <div class="players-pages">
+            <span class="count" id="players-count" role="status"></span>
+            <button class="btn btn-sm" id="players-prev" disabled>Назад</button>
+            <button class="btn btn-sm" id="players-next" disabled>Далее</button>
+          </div>
+        </section>
+
         <!-- Обзор -->
         <section class="page" data-page="overview" hidden>
           <div class="page-head">
@@ -359,6 +388,33 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-player" class="dialog" aria-labelledby="player-name">
+    <div class="dialog-head">
+      <h2 id="player-name"></h2>
+      <button type="button" id="player-close" class="btn btn-sm btn-ghost">Закрыть</button>
+    </div>
+    <dl id="player-info"></dl>
+    <div id="player-actions" class="dialog-foot">
+      <button class="btn btn-primary" id="player-password">Сменить пароль</button>
+      <button class="btn" id="player-block"></button>
+      <button class="btn btn-danger" id="player-delete">Удалить</button>
+    </div>
+    <form id="player-reset" class="edit-form" hidden>
+      <label class="field">Новый пароль
+        <input type="password" id="player-new" required minlength="4" autocomplete="new-password" />
+      </label>
+      <label class="field">Повторите пароль
+        <input type="password" id="player-repeat" required autocomplete="new-password" />
+      </label>
+      <p class="muted small">Минимум 4 символа, максимум 72 байта. Игроку потребуется заново войти в лаунчер.</p>
+      <div class="dialog-foot">
+        <button type="button" id="player-cancel" class="btn btn-ghost">Отмена</button>
+        <button type="submit" class="btn btn-primary">Сменить пароль</button>
+      </div>
+    </form>
+    <p id="player-error" class="error-text" role="alert"></p>
+  </dialog>
+
   <!-- Подтверждение -->
   <dialog id="dlg-confirm" class="dialog">
     <form method="dialog">
@@ -375,6 +431,7 @@
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
   <script src="properties-schema.js"></script>
+  <script src="players.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
