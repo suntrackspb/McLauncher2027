@@ -32,17 +32,32 @@ _GAME_ENTRIES = {
 }
 _CHUNK_SIZE = 256 * 1024
 _MAX_CHECKSUM_BYTES = 4096
+ZIP_MODS_DIR = ".launcher-zip-mods"
+PACK_STATE = ".launcher-packs.json"
 
 
 class ClientArchiveError(Exception):
     pass
 
 
-def archive_game_directory(app_data: Path, profile: ServerProfile) -> Path:
+def safe_file_name(part: str) -> bool:
+    return (
+        bool(part)
+        and not part.endswith((".", " "))
+        and not any(char in '/\\:<>"|?*' or ord(char) < 32 for char in part)
+        and not _is_reserved(part)
+    )
+
+
+def profile_key(profile: ServerProfile) -> str:
     identity = json.dumps([
         profile.client_zip_url, profile.mc_version, profile.loader, profile.loader_version,
     ])
-    key = hashlib.sha256(identity.encode()).hexdigest()[:24]
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
+def archive_game_directory(app_data: Path, profile: ServerProfile) -> Path:
+    key = profile_key(profile)[:24]
     return app_data / "client-archives" / key / "minecraft"
 
 
@@ -98,11 +113,7 @@ def _extract(archive: Path, staging: Path) -> Path:
                 parts = name.removesuffix("/").split("/")
                 kind = stat.S_IFMT(entry.external_attr >> 16)
                 if kind not in {0, stat.S_IFREG, stat.S_IFDIR} or any(
-                    part in {"", ".", ".."}
-                    or part.endswith((".", " "))
-                    or any(char in '\\:<>"|?*' or ord(char) < 32 for char in part)
-                    or _is_reserved(part)
-                    for part in parts
+                    not safe_file_name(part) for part in parts
                 ):
                     raise ClientArchiveError("В ZIP есть недопустимый путь или специальный файл")
                 if parts[0] == "__MACOSX" or parts[-1] == ".DS_Store":
@@ -149,6 +160,12 @@ def install_client_archive(
         if reporter:
             reporter.status("Распаковка клиентской сборки")
         game = _extract(archive, staging)
+        # Архив не может объявить файлы игрока установленными лаунчером.
+        for entry in game.iterdir():
+            if entry.name.casefold() == ZIP_MODS_DIR:
+                raise ClientArchiveError(f"В ZIP есть служебная папка лаунчера {ZIP_MODS_DIR}")
+            if entry.name.casefold() == PACK_STATE:
+                raise ClientArchiveError(f"В ZIP есть служебный файл лаунчера {PACK_STATE}")
 
         if not force and game_directory.is_dir():
             return

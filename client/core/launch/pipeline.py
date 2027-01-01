@@ -6,6 +6,7 @@ from core.api_client.client import ApiClient
 from core.debug_log import DebugLogger
 from core.launch.authlib_patch import patch_authlib_jars
 from core.launch.options_builder import ServerProfile, build_extra_game_arguments, build_launch_options
+from core.launch.zip_mods import sync_zip_mods
 from core.loaders.base import ProgressReporter
 from core.loaders.factory import get_loader
 from core.settings.store import LauncherSettings
@@ -80,6 +81,12 @@ def prepare_and_get_launch_command(
         log_block("План синхронизации модов", plan)
         apply_sync_plan(plan, mods_dir, reporter)
         log("Синхронизация модов завершена")
+    elif profile.zip_mods_key is not None:
+        if reporter:
+            reporter.status("Проверка модов ZIP-сборки")
+        overlay = api_client.get_mod_overlay(profile.zip_mods_key)
+        sync_zip_mods(Path(minecraft_directory), overlay, set(settings.enabled_optional_mod_ids), reporter)
+        log("Синхронизация модов ZIP-сборки завершена")
 
     if reporter:
         reporter.status("Настройка авторизации")

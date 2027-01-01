@@ -12,6 +12,10 @@ class ModEntry:
     file_hash: str
     size: int
 
+    @classmethod
+    def from_dict(cls, raw: dict) -> "ModEntry":
+        return cls(**{k: raw[k] for k in ("id", "name", "file_name", "url", "file_hash", "size")})
+
 
 @dataclass
 class SyncPlan:
@@ -19,7 +23,7 @@ class SyncPlan:
     to_delete: list[Path]
 
 
-def _sha256_of(path: Path) -> str:
+def sha256_of(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
@@ -30,7 +34,7 @@ def _sha256_of(path: Path) -> str:
 def _local_hashes(mods_dir: Path) -> dict[str, str]:
     if not mods_dir.exists():
         return {}
-    return {p.name: _sha256_of(p) for p in mods_dir.iterdir() if p.is_file()}
+    return {p.name: sha256_of(p) for p in mods_dir.iterdir() if p.is_file()}
 
 
 def plan_sync(
@@ -45,13 +49,13 @@ def plan_sync(
     wanted: dict[str, ModEntry] = {}
 
     for raw in required:
-        entry = ModEntry(**{k: raw[k] for k in ("id", "name", "file_name", "url", "file_hash", "size")})
+        entry = ModEntry.from_dict(raw)
         wanted[entry.file_name] = entry
 
     for raw in optional:
         if raw["id"] not in enabled_optional_mod_ids:
             continue
-        entry = ModEntry(**{k: raw[k] for k in ("id", "name", "file_name", "url", "file_hash", "size")})
+        entry = ModEntry.from_dict(raw)
         wanted[entry.file_name] = entry
 
     local_hashes = _local_hashes(mods_dir)

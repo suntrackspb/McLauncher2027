@@ -79,7 +79,7 @@
           <span id="current-username"></span>
         </span>
         <button id="btn-settings" class="icon-btn" title="Настройки" aria-label="Настройки"></button>
-        <button id="btn-mods" class="icon-btn" title="Опциональные моды" aria-label="Моды"></button>
+        <button id="btn-mods" class="icon-btn" title="Моды, шейдеры и ресурспаки" aria-label="Дополнения"></button>
         <button id="btn-skin" class="icon-btn" title="Скин и плащ" aria-label="Скин и плащ"></button>
         <button id="btn-folder" class="icon-btn" title="Открыть папку игры" aria-label="Папка игры"></button>
         <button id="btn-reinstall" class="icon-btn" title="Переустановить" aria-label="Переустановить"></button>
@@ -164,14 +164,25 @@
     </div>
   </aside>
 
-  <!-- Панель опциональных модов -->
+  <!-- Дополнения к выбранной сборке -->
   <aside id="panel-mods" class="side-panel">
     <div class="side-panel-header">
-      <h2>Опциональные моды</h2>
-      <button class="icon-btn close-btn" data-close="panel-mods"></button>
+      <h2>Дополнения</h2>
+      <button class="icon-btn close-btn" data-close="panel-mods" aria-label="Закрыть дополнения"></button>
+    </div>
+    <div id="addon-tabs" role="tablist" aria-label="Виды дополнений">
+      <button id="tab-mods" role="tab" data-kind="mods" aria-selected="true" aria-controls="mods-list">Моды</button>
+      <button id="tab-shader" role="tab" data-kind="shader" aria-selected="false" tabindex="-1" aria-controls="packs-panel">Шейдеры</button>
+      <button id="tab-resourcepack" role="tab" data-kind="resourcepack" aria-selected="false" tabindex="-1" aria-controls="packs-panel">Ресурспаки</button>
     </div>
     <div class="side-panel-body">
-      <ul id="mods-list" class="mods-list"></ul>
+      <ul id="mods-list" class="mods-list" role="tabpanel" aria-labelledby="tab-mods"></ul>
+      <section id="packs-panel" role="tabpanel" hidden>
+        <p id="packs-hint"></p>
+        <p id="packs-status" role="status" hidden></p>
+        <button id="packs-refresh" type="button" class="btn btn-small" hidden>Обновить список</button>
+        <ul id="packs-list" class="mods-list"></ul>
+      </section>
     </div>
   </aside>
 
@@ -209,6 +220,7 @@
 </div>
 
 <script src="fx.js"></script>
+<script src="packs.js"></script>
 <script src="script.js"></script>
 </body>
 </html>

@@ -11,11 +11,10 @@ import posixpath
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
-from app.services import authlib_service, mod_storage
+from app.services import authlib_service, mod_storage, server_overlay
 from app.services.remote_fs import RemoteError, RemoteFS
+from app.services.server_overlay import MODS_DIR, REMOVED_DIR
 
-MODS_DIR = "mods"
-REMOVED_DIR = "mods_removed"
 AUTHLIB_DIR = "libraries/com/mojang/authlib"
 
 
@@ -31,6 +30,7 @@ class SyncReport:
     mods_upload: list[str] = field(default_factory=list)
     mods_ok: list[str] = field(default_factory=list)
     mods_remove: list[str] = field(default_factory=list)
+    mods_restore: list[str] = field(default_factory=list)
     # версия -> patched / to_patch / no_patch
     authlib: dict[str, str] = field(default_factory=dict)
     authlib_found: bool = True
@@ -54,8 +54,11 @@ class PlanChanged(Exception):
     pass
 
 
-def _plan_id(report: SyncReport) -> str:
-    data = json.dumps([report.mods_upload, report.mods_remove, report.authlib], sort_keys=True)
+def _plan_id(report: SyncReport, overlay: server_overlay.OverlayPlan | None, overlay_key: str | None) -> str:
+    parts = [report.mods_upload, report.mods_remove, report.authlib]
+    if overlay is not None:
+        parts.extend([overlay_key, report.mods_restore, overlay.fingerprint()])
+    data = json.dumps(parts, sort_keys=True)
     return hashlib.sha256(data.encode()).hexdigest()[:16]
 
 
@@ -66,10 +69,15 @@ def sync(
     apply: bool,
     sync_mods: bool = True,
     expected_plan_id: str | None = None,
+    overlay_disabled: list[str] | None = None,
+    overlay_key: str | None = None,
 ) -> SyncReport:
     report = SyncReport(applied=apply)
 
-    if sync_mods:
+    overlay = None
+    if sync_mods and overlay_disabled is not None:
+        overlay = server_overlay.plan(fs, mods, overlay_disabled, report)
+    elif sync_mods:
         remote = _jar_files(fs, MODS_DIR)
         wanted = {m.file_name: m for m in mods}
         for name, mod in sorted(wanted.items()):
@@ -95,19 +103,21 @@ def sync(
         report.authlib[version] = "patched" if current == patched else "to_patch"
         originals[version] = current
 
-    report.plan_id = _plan_id(report)
+    report.plan_id = _plan_id(report, overlay, overlay_key)
     if not apply:
         return report
     if expected_plan_id and expected_plan_id != report.plan_id:
         raise PlanChanged()
 
-    if report.mods_remove:
+    if overlay is not None:
+        overlay.apply(fs, report)
+    elif report.mods_remove:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         report.backup_dir = posixpath.join(REMOVED_DIR, stamp)
         fs.mkdirs(report.backup_dir)
         for name in report.mods_remove:
             fs.rename(posixpath.join(MODS_DIR, name), posixpath.join(report.backup_dir, name))
-    if report.mods_upload:
+    if overlay is None and report.mods_upload:
         fs.mkdirs(MODS_DIR)
         wanted = {m.file_name: m for m in mods}
         for name in report.mods_upload:

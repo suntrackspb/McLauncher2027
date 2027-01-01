@@ -285,3 +285,43 @@ async def test_zip_profile_leaves_manually_installed_server_mods_in_place(client
     assert (ftp_root / "mods" / "stray.jar").exists()
     assert not (ftp_root / "mods" / "tree.jar").exists()
     assert result.json()["authlib"]["6.0.54"] == "patched"
+
+
+async def test_zip_ftp_extras_exclusions_and_restore(client, ftp_server, ftp_root):
+    headers = await _admin(client)
+    profile = (await client.get("/api/v1/admin/profile", headers=headers)).json()
+    zip_profile = await client.put("/api/v1/admin/profile", headers=headers,
+                                   json={**profile, "client_zip_url": "https://example.test/r2.zip"})
+    key = zip_profile.json()["zip_mods_key"]
+    await _connect(client, headers, ftp_server)
+    mods = ftp_root / "mods"
+    original = (mods / "stray.jar").read_bytes()
+    (mods / "keep.jar").write_bytes(b"untouched")
+    ids = {}
+    for name, clients, server in (("srv.jar", False, True), ("both.jar", True, True), ("local.jar", True, False)):
+        added = await client.post(
+            "/api/v1/admin/mods", headers=headers,
+            data=dict(name=name, server_side=str(server), client_side=str(clients),
+                      loader="forge", mc_version="1.21", mod_type="required", zip_mods_key=key),
+            files={"file": (name, b"PK\x03\x04" + name.encode(), "application/java-archive")},
+        )
+        ids[name] = added.json()["id"]
+    cut = await client.post("/api/v1/admin/zip-exclusions", headers=headers,
+                            json=dict(key=key, file_name="stray.jar", client_side=False, server_side=True))
+    sync = "/api/v1/admin/server/sync"
+    plan = (await client.get(sync, headers=headers)).json()
+    assert plan["mods_upload"] == ["both.jar", "srv.jar"]
+    assert plan["mods_remove"] == ["stray.jar"]
+    assert (mods / "stray.jar").read_bytes() == original
+    assert (await client.post(sync, headers=headers, json={})).status_code == 409
+    assert (await client.post(sync, headers=headers, json={"plan_id": plan["plan_id"]})).status_code == 200
+    assert sorted(p.name for p in mods.iterdir()) == ["both.jar", "keep.jar", "srv.jar"]
+    assert (mods / "srv.jar").read_bytes() == b"PK\x03\x04srv.jar"
+    assert (await client.delete(f"/api/v1/admin/mods/{ids['both.jar']}", headers=headers)).status_code == 204
+    await client.delete(f"/api/v1/admin/zip-exclusions/{cut.json()['id']}?key={key}", headers=headers)
+    plan = (await client.get(sync, headers=headers)).json()
+    assert plan["mods_remove"] == ["both.jar"] and plan["mods_restore"] == ["stray.jar"]
+    assert (await client.post(sync, headers=headers, json={"plan_id": plan["plan_id"]})).status_code == 200
+    assert (mods / "stray.jar").read_bytes() == original
+    assert (mods / "keep.jar").read_bytes() == b"untouched"
+    assert not (mods / "both.jar").exists()

@@ -15,6 +15,7 @@ class ServerProfile:
     server_address: str
     server_port: int
     client_zip_url: str | None = None
+    zip_mods_key: str | None = None
 
 
 def build_jvm_arguments(ram_mb: int, extra: str = "") -> list[str]:

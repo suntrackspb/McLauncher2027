@@ -129,4 +129,45 @@ def test_zip_profile_keeps_the_archive_mods_instead_of_syncing_manifest(mocker, 
     assert jar.read_bytes() == b"mod"
     api.get_required_mods.assert_not_called()
     api.get_optional_mods.assert_not_called()
+    api.get_mod_overlay.assert_not_called()
     patch_authlib.assert_called_once()
+
+
+def test_zip_overlay_is_refreshed_every_launch_and_failed_fetch_aborts(mocker, tmp_path):
+    import pytest
+    from core.api_client.client import ApiError
+
+    loader = mocker.patch("core.launch.pipeline.get_loader").return_value
+    loader.install.return_value = loader.resolve_version_id.return_value = "forge"
+    loader.is_installed.return_value = True
+    mocker.patch("core.launch.pipeline.patch_authlib_jars", return_value=[])
+    build = mocker.patch("minecraft_launcher_lib.command.get_minecraft_command", return_value=["java"])
+    api = mocker.Mock()
+    api.get_mod_overlay.return_value = {"required": [], "optional": [], "disabled": ["base.jar"]}
+    profile = ServerProfile("1.20.1", "forge", "47", "example.test", 25565, "https://x/pack.zip", "a" * 64)
+    jar = tmp_path / "mods/base.jar"
+    jar.parent.mkdir()
+    jar.write_bytes(b"archive")
+
+    def launch(installed):
+        return prepare_and_get_launch_command(
+            minecraft_directory=str(tmp_path), profile=profile, username="Steve",
+            uuid="a" * 32, access_token="b" * 32, settings=LauncherSettings(),
+            authlib_cache_dir=str(tmp_path / "cache"), api_client=api,
+            launcher_name="McLauncher2027", launcher_version="v1.0.0", already_installed=installed,
+        )
+
+    assert launch(False) == ["java"]
+    assert not jar.exists()
+    api.get_mod_overlay.return_value["disabled"] = []
+    assert launch(True) == ["java"]
+    assert jar.read_bytes() == b"archive"
+
+    api.get_mod_overlay.side_effect = ApiError("Сервер недоступен")
+    with pytest.raises(ApiError):
+        launch(True)
+    assert api.get_mod_overlay.call_args_list == [mocker.call(profile.zip_mods_key)] * 3
+    assert build.call_count == 2
+    loader.install.assert_called_once()
+    api.get_required_mods.assert_not_called()
+    api.get_optional_mods.assert_not_called()

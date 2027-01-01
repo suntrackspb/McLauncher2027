@@ -14,8 +14,10 @@ import webview
 
 from core.api_client.client import ApiClient, ApiError
 from core.debug_log import DebugLogger, debug_log_path, is_debug_flag_set
-from core.launch.client_archive import archive_game_directory, install_client_archive
+from core.launch.client_archive import archive_game_directory, install_client_archive, profile_key
+from core.launch.managed_files import FileSafetyError
 from core.launch.options_builder import ServerProfile
+from core.launch.packs import PackError, PackLibrary
 from core.launch.pipeline import prepare_and_get_launch_command
 from core.launch.servers_dat import write_server_bookmark
 from core.launch.profile_store import (
@@ -85,6 +87,7 @@ class LauncherApi:
         # копия игры или параллельная установка в ту же папку.
         self._launch_lock = threading.Lock()
         self._launch_busy = False
+        self._pack_busy = False
         self._game_process: subprocess.Popen | None = None
         self._game_killed = False
         self._minecraft_directory = str(self._app_data_dir / "minecraft")
@@ -223,6 +226,8 @@ class LauncherApi:
     def logout(self) -> dict:
         # Поток запуска читает self._session — пока он идёт, выходить нельзя.
         with self._launch_lock:
+            if self._pack_busy:
+                return {"ok": False, "error": "Дождитесь завершения операции с дополнением"}
             if self._launch_busy:
                 return {"ok": False, "error": "Нельзя выйти, пока идёт запуск или открыта игра"}
             self._session = None
@@ -306,10 +311,12 @@ class LauncherApi:
         try:
             profile_data = self._api_client.get_profile()
             if profile_data.get("client_zip_url"):
-                return {"ok": True, "data": []}
-            mods = self._api_client.get_optional_mods(
-                profile_data["loader"], profile_data["mc_version"]
-            )
+                key = profile_data.get("zip_mods_key")
+                mods = self._api_client.get_mod_overlay(key)["optional"] if key is not None else []
+            else:
+                mods = self._api_client.get_optional_mods(
+                    profile_data["loader"], profile_data["mc_version"]
+                )
         except ApiError as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -329,6 +336,49 @@ class LauncherApi:
             return {"ok": False, "error": f"Не удалось сохранить настройки: {exc}"}
         return {"ok": True}
 
+    # --- шейдеры и ресурспаки --------------------------------------------
+
+    def get_packs(self) -> dict:
+        # Никаких запросов к каталогу при запуске игры или открытии списка модов.
+        return self._packs()
+
+    def install_pack(self, key: str, pack_id: int, sha512: str) -> dict:
+        return self._packs((key, pack_id, sha512), remove=False)
+
+    def remove_pack(self, key: str, pack_id: int, sha512: str) -> dict:
+        return self._packs((key, pack_id, sha512), remove=True)
+
+    def _packs(self, action: tuple[str, int, str] | None = None, *, remove: bool = False) -> dict:
+        if action:
+            with self._launch_lock:
+                if self._launch_busy or self._game_process is not None:
+                    return {"ok": False, "error": "Перед изменением дополнений закройте игру"}
+                if self._pack_busy:
+                    return {"ok": False, "error": "Дождитесь завершения операции с дополнением"}
+                self._pack_busy = True
+        try:
+            profile, _ = self._read_profile()
+            library = PackLibrary(self._app_data_dir, profile, self._api_client.get_packs())
+            if action:
+                key, pack_id, sha512 = action
+                if library.key != key or type(pack_id) is not int or not isinstance(sha512, str):
+                    raise PackError("Сборка изменилась. Обновите каталог дополнений.")
+
+                def check_profile():
+                    if profile_key(self._read_profile()[0]) != key:
+                        raise PackError("Профиль изменился. Обновите каталог дополнений.")
+
+                library.change(pack_id, sha512, remove=remove, check_profile=check_profile)
+            return library.view()
+        except (ApiError, PackError, FileSafetyError, requests.RequestException, OSError) as exc:
+            return {"ok": False, "error": _describe_error(exc)}
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return {"ok": False, "error": "Не удалось прочитать список дополнений"}
+        finally:
+            if action:
+                with self._launch_lock:
+                    self._pack_busy = False
+
     # --- запуск игры -----------------------------------------------------
 
     def _read_profile(self) -> tuple[ServerProfile, dict]:
@@ -340,6 +390,7 @@ class LauncherApi:
             server_address=data["server_address"],
             server_port=data["server_port"],
             client_zip_url=data.get("client_zip_url"),
+            zip_mods_key=data.get("zip_mods_key"),
         )
         self._profile = profile
         return profile, data
@@ -373,11 +424,7 @@ class LauncherApi:
         того, совпадает ли локально стоящий профиль с профилем сервера."""
         if not self._session:
             return {"ok": False, "error": "Сначала войдите в аккаунт"}
-        self._force_reinstall = True
-        result = self._start_launch()
-        if not result["ok"]:
-            self._force_reinstall = False
-        return result
+        return self._start_launch(force=True)
 
     def get_game_state(self) -> dict:
         """Для фронта после перезагрузки страницы — идёт ли сейчас
@@ -416,11 +463,14 @@ class LauncherApi:
             return {"ok": False, "error": f"Не удалось открыть папку: {exc}"}
         return {"ok": True}
 
-    def _start_launch(self) -> dict:
+    def _start_launch(self, *, force: bool = False) -> dict:
         with self._launch_lock:
+            if self._pack_busy:
+                return {"ok": False, "error": "Дождитесь завершения операции с дополнением"}
             if self._launch_busy:
                 running = self._game_process is not None
                 return {"ok": False, "error": "Игра уже запущена" if running else "Запуск уже идёт"}
+            self._force_reinstall = force
             self._launch_busy = True
         threading.Thread(target=self._launch_thread, daemon=True).start()
         return {"ok": True}

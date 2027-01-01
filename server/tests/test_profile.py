@@ -76,12 +76,14 @@ async def test_zip_profile_can_be_enabled_and_switched_back_to_manifest(client):
     }
     admin = await client.put("/api/v1/admin/profile", headers=headers, json=archive_profile)
     assert admin.status_code == 200
-    assert admin.json() == archive_profile
+    assert admin.json() == {**archive_profile, "zip_mods_key": admin.json()["zip_mods_key"]}
 
     old_client = await client.get("/api/v1/launcher/profile")
     assert old_client.status_code == 409
     updated = await client.get("/api/v1/launcher/profile", params={"supports_client_zip": True})
     assert updated.json() == archive_profile
+    hybrid = await client.get("/api/v1/launcher/profile", params={"supports_client_zip": True, "supports_zip_mods": True})
+    assert hybrid.json() == admin.json()
 
     clear = await client.put(
         "/api/v1/admin/profile", headers=headers, json={**archive_profile, "client_zip_url": None},

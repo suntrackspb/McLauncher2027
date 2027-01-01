@@ -101,22 +101,39 @@ async def test(db: AsyncSession) -> dict:
     return {"ok": True, **found}
 
 
+_sync_lock = asyncio.Lock()
+
+
 async def sync(db: AsyncSession, *, apply: bool, plan_id: str | None = None) -> dict:
+    # У бэкенда одно подключение. Не читаем промежуточный журнал параллельной заливки.
+    async with _sync_lock:
+        return await _sync_locked(db, apply=apply, plan_id=plan_id)
+
+
+async def _sync_locked(db: AsyncSession, *, apply: bool, plan_id: str | None) -> dict:
     conn = await _require(db)
     profile = await profile_service.get_profile(db)
     loader = profile.loader.lower()
+    key = profile.zip_mods_key
+    disabled = None
+    if key:
+        if apply and not plan_id:
+            raise ServiceError("Сначала сверьте изменения с сервером", error_code="CONFLICT")
+        disabled = [e.file_name for e in await crud_mod.exclusions(db, key) if e.server_side]
     mods = [
         server_sync.ModToSync(m.file_name, m.file_hash, m.size)
-        for m in await crud_mod.get_all(db)
+        for m in await crud_mod.for_pack(db, key)
         if m.server_side and m.loader.lower() == loader and m.mc_version == profile.mc_version
     ]
 
     def run():
         with open_remote(_params(conn)) as fs:
-            # В режиме ZIP администратор сам управляет серверной сборкой.
+            # В ZIP-режиме даже пустой список — только изменения поверх базы.
             return fs.host_key, server_sync.sync(
                 fs, mods, apply=apply,
-                sync_mods=loader != "vanilla" and not profile.client_zip_url,
+                sync_mods=loader != "vanilla",
+                overlay_disabled=disabled,
+                overlay_key=key,
                 expected_plan_id=plan_id,
             )
 

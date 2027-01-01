@@ -444,6 +444,33 @@ def test_play_uses_separate_zip_install_and_preserves_manifest_install(mocker, t
     assert (legacy / "options.txt").read_text() == "legacy settings"
     assert api.is_installed()
 
+    # Обновление бэкенда включает дополнения без повторного скачивания ZIP.
+    profile["zip_mods_key"] = "a" * 64
     api._play_thread()
     download.assert_called_once()
     assert prepare.call_args.kwargs["already_installed"] is True
+    assert prepare.call_args.kwargs["profile"].zip_mods_key == profile["zip_mods_key"]
+
+
+def test_optional_zip_mods_use_existing_toggles_and_skip_legacy_servers(tmp_path, mocker):
+    api = _api_with_tmp_settings(tmp_path, mocker)
+    key = "a" * 64
+    profile = {"client_zip_url": "https://example.test/pack.zip"}
+    mocker.patch.object(api._api_client, "get_profile", return_value=profile)
+    legacy = mocker.patch.object(api._api_client, "get_optional_mods")
+    overlay = mocker.patch.object(api._api_client, "get_mod_overlay", return_value={
+        "required": [{"id": 1}], "optional": [{"id": 2, "name": "Optional"}], "disabled": [],
+    })
+
+    assert api.get_optional_mods() == {"ok": True, "data": []}
+    overlay.assert_not_called()
+
+    profile["zip_mods_key"] = key
+    assert api.get_optional_mods()["data"] == [{"id": 2, "name": "Optional", "enabled": False}]
+    overlay.assert_called_once_with(key)
+    api.toggle_optional_mod(2, True)
+    assert api.get_optional_mods()["data"][0]["enabled"]
+    legacy.assert_not_called()
+
+    overlay.side_effect = ApiError("Профиль изменился")
+    assert api.get_optional_mods() == {"ok": False, "error": "Профиль изменился"}

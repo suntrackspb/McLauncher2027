@@ -47,7 +47,7 @@ def test_apply_sync_plan_downloads_and_verifies_hash(tmp_path):
     apply_sync_plan(plan, tmp_path, session=session)
 
     assert (tmp_path / "jei.jar").read_bytes() == CONTENT
-    assert not (tmp_path / "jei.jar.part").exists()
+    assert not list(tmp_path.glob("*.part"))
     assert session.requested_urls == ["https://x/jei.jar"]
 
 
@@ -71,7 +71,7 @@ def test_apply_sync_plan_raises_on_hash_mismatch_and_cleans_up(tmp_path):
         apply_sync_plan(plan, tmp_path, session=session)
 
     assert not (tmp_path / "jei.jar").exists()
-    assert not (tmp_path / "jei.jar.part").exists()
+    assert not list(tmp_path.glob("*.part"))
 
 
 def test_apply_sync_plan_reports_progress(tmp_path):

@@ -108,3 +108,23 @@ def test_reinstall_keeps_a_copy_of_the_previous_game(monkeypatch, tmp_path):
     assert (game / "mods/example.jar").exists()
     previous, = game.parent.glob("previous-*")
     assert (previous / "options.txt").read_text() == "current settings"
+
+
+@pytest.mark.parametrize("prefix", ["", "Minecraft/"])
+def test_archive_cannot_claim_ownership_of_local_mods(monkeypatch, tmp_path, prefix):
+    game = tmp_path / "minecraft"
+    _serve_zip(monkeypatch, {
+        f"{prefix}mods/base.jar": "jar",
+        f"{prefix}.Launcher-Zip-Mods/state.json": "{}",
+    })
+    with pytest.raises(client_archive.ClientArchiveError, match="служебная папка"):
+        client_archive.install_client_archive("https://example.test/pack.zip", game)
+    assert not game.exists()
+
+
+def test_zip_cannot_claim_ownership_of_local_packs(monkeypatch, tmp_path):
+    game = tmp_path / "minecraft"
+    _serve_zip(monkeypatch, {"mods/base.jar": "jar", ".Launcher-Packs.json": "{}"})
+    with pytest.raises(client_archive.ClientArchiveError, match="служебный файл"):
+        client_archive.install_client_archive("https://example.test/pack.zip", game)
+    assert not game.exists()

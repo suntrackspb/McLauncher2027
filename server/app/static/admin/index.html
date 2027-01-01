@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Unbounded:wght@500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=3" />
+  <link rel="stylesheet" href="style.css?v=5" />
 </head>
 <body>
   <section id="screen-login" class="login" hidden>
@@ -29,6 +29,7 @@
       <nav id="nav" aria-label="Разделы">
         <a href="#/overview" data-route="overview">Обзор</a>
         <a href="#/mods" data-route="mods">Моды <span class="nav-badge" id="nav-mods-badge"></span></a>
+        <a href="#/packs" data-route="packs">Оформление</a>
         <a href="#/players" data-route="players">Пользователи</a>
         <a href="#/console" data-route="console">Консоль</a>
         <a href="#/properties" data-route="properties">Параметры игры</a>
@@ -115,6 +116,18 @@
             <div class="sync-body" id="sync-body" hidden></div>
           </section>
 
+          <section id="zip-exclusions" hidden>
+            <h2>Исключения из ZIP</h2>
+            <p class="group-hint" id="zip-hint">Укажите точное имя файла из mods/ без пути. У игроков изменения применятся при следующем запуске, на сервере — после синхронизации.</p>
+            <form id="zip-form" class="toolbar">
+              <input type="text" class="mono" id="zip-file" required maxlength="255" placeholder="Имя файла, например mod-1.0.jar" aria-label="Имя файла из ZIP" aria-describedby="zip-hint" autocomplete="off" spellcheck="false" />
+              <label class="switch"><input type="checkbox" id="zip-client" checked />У игроков</label>
+              <label class="switch"><input type="checkbox" id="zip-server" />На сервере</label>
+              <button class="btn" type="submit" id="zip-submit">Исключить</button>
+            </form>
+            <div id="zip-list" aria-live="polite"></div>
+          </section>
+
           <div class="toolbar">
             <input type="search" id="mods-search" placeholder="Найти среди загруженных" aria-label="Поиск модов" />
             <div class="segmented" id="mods-filter" role="group" aria-label="Тип модов">
@@ -124,11 +137,40 @@
             </div>
             <label class="switch">
               <input type="checkbox" id="mods-all-versions" />
-              <span>Другие версии</span>
+              <span>Другие профили</span>
             </label>
           </div>
 
           <div id="mods-list" class="mod-list"></div>
+        </section>
+
+        <section class="page" data-page="packs" hidden>
+          <div class="page-head">
+            <div>
+              <h1>Шейдеры и ресурспаки</h1>
+              <p class="lead" id="packs-lead"></p>
+            </div>
+            <div class="head-actions" id="packs-actions" hidden>
+              <button type="button" class="btn" id="packs-modrinth">Найти на Modrinth</button>
+              <button type="button" class="btn btn-primary" id="packs-upload">Загрузить ZIP</button>
+            </div>
+          </div>
+          <div id="packs-controls" hidden>
+            <div class="toolbar">
+              <div class="segmented" id="packs-kind" role="group" aria-label="Тип оформления">
+                <button type="button" data-kind="shader" aria-pressed="true">Шейдеры</button>
+                <button type="button" data-kind="resourcepack" aria-pressed="false">Ресурспаки</button>
+              </div>
+              <input id="packs-search" type="search" placeholder="Поиск по каталогу" aria-label="Поиск по каталогу" />
+              <select id="packs-filter" aria-label="Рекомендации">
+                <option value="">Все</option>
+                <option value="recommended">Рекомендуемые</option>
+                <option value="compatible">Совместимые</option>
+              </select>
+            </div>
+            <p class="group-hint" id="packs-iris">Для шейдеров нужен Iris. Установите его отдельно в разделе <a href="#/mods">«Моды»</a>.</p>
+          </div>
+          <div id="packs-list" aria-live="polite"></div>
         </section>
 
         <!-- Консоль -->
@@ -210,7 +252,7 @@
               <div class="full">
                 <label class="field" for="profile-client_zip_url">Ссылка на клиентский ZIP</label>
                 <input type="url" id="profile-client_zip_url" placeholder="https://files.example.ru/client-v1.zip" class="mono" maxlength="2083" aria-describedby="profile-client-zip-hint" autocomplete="url" />
-                <p class="field-hint" id="profile-client-zip-hint">Оставьте поле пустым для установки по списку модов. Для новой версии архива укажите новую ссылку.</p>
+                <p class="field-hint" id="profile-client-zip-hint">Оставьте поле пустым для установки по списку модов. С загрузчиком можно добавлять моды к ZIP и исключать файлы из него в разделе «Моды». Для новой версии архива укажите новую ссылку. У неё будет свой список дополнений и исключений.</p>
               </div>
             </div>
             <p class="notice" id="profile-notice" hidden>
@@ -304,13 +346,18 @@
     </div>
 
     <div class="defaults" id="add-defaults" hidden>
+      <div id="add-sides" class="toolbar" hidden>
+        <span class="muted small">Установить все файлы</span>
+        <label class="switch"><input type="checkbox" id="add-client_side" checked />У игроков</label>
+        <label class="switch"><input type="checkbox" id="add-server_side" checked />На сервере</label>
+      </div>
       <label class="field">Загрузчик
         <select id="add-loader" data-loaders></select>
       </label>
       <label class="field">Версия Minecraft
         <input type="text" id="add-mc_version" class="mono" list="mc-versions" autocomplete="off" />
       </label>
-      <div class="field">Тип для всех
+      <div class="field" id="add-type-field">Тип для всех
         <div class="segmented" id="add-type-all" role="group" aria-label="Тип для всех файлов">
           <button type="button" data-type="required" aria-pressed="true">Обязательный</button>
           <button type="button" data-type="optional" aria-pressed="false">Необязательный</button>
@@ -348,6 +395,61 @@
     <p class="muted small">Показаны моды с версией под текущий профиль. Обязательные зависимости добавятся сами.</p>
   </dialog>
 
+  <dialog id="dlg-pack" class="dialog dialog-wide" aria-labelledby="pack-title">
+    <div class="dialog-head">
+      <h2 id="pack-title"></h2>
+      <button type="button" class="btn btn-ghost btn-sm" id="pack-close">Закрыть</button>
+    </div>
+    <div id="pack-browser" hidden>
+      <form class="mr-search" id="pack-search">
+        <input type="search" id="pack-query" required maxlength="100" placeholder="Название проекта" aria-label="Название проекта на Modrinth" />
+        <button class="btn btn-primary" type="submit" id="pack-search-submit">Найти</button>
+      </form>
+      <ul id="pack-results" class="queue mr-results" aria-live="polite"></ul>
+    </div>
+    <form class="edit-form" id="pack-form" hidden>
+      <label id="pack-file-field" class="field">ZIP до 256 МБ
+        <span class="pack-picker">
+          <input type="file" id="pack-file" accept=".zip" aria-label="Выбрать ZIP до 256 МБ" required />
+          <span class="btn">Выбрать ZIP</span>
+          <span id="pack-file-name">Файл не выбран</span>
+        </span>
+      </label>
+      <label class="field" id="pack-versions-field">Версия на Modrinth
+        <select id="pack-versions" required></select>
+      </label>
+      <p class="mod-file mono" id="pack-info" hidden></p>
+      <div class="form-grid">
+        <label class="field">Название
+          <input type="text" id="pack-name" required maxlength="128" />
+        </label>
+        <label class="field" id="pack-version-field">Версия
+          <input type="text" id="pack-version" required maxlength="64" placeholder="Например, 1.0" />
+        </label>
+        <label class="field">Нагрузка
+          <select id="pack-performance">
+            <option value="">Не указана</option>
+            <option value="low">Низкая</option>
+            <option value="medium">Средняя</option>
+            <option value="high">Высокая</option>
+          </select>
+        </label>
+        <label class="switch">
+          <input type="checkbox" id="pack-recommended" />
+          <span>Рекомендовать игрокам</span>
+        </label>
+        <label class="field full">Описание
+          <textarea id="pack-description" rows="3" maxlength="512"></textarea>
+        </label>
+      </div>
+      <div class="dialog-foot">
+        <button class="btn btn-ghost" type="button" id="pack-back">К результатам</button>
+        <button class="btn btn-primary" type="submit" id="pack-submit">Добавить</button>
+      </div>
+    </form>
+    <p id="pack-error" class="error-text" role="alert"></p>
+  </dialog>
+
   <!-- Редактирование мода -->
   <dialog id="dlg-edit" class="dialog">
     <form id="edit-form" class="edit-form" novalidate>
@@ -362,15 +464,19 @@
       <label class="field">Описание
         <input type="text" id="edit-description" maxlength="512" />
       </label>
-      <div class="field">Тип
+      <div class="field" id="edit-type-field">Тип
         <div class="segmented" id="edit-type" role="group" aria-label="Тип мода">
           <button type="button" data-type="required">Обязательный</button>
           <button type="button" data-type="optional">Необязательный</button>
         </div>
       </div>
+      <label class="switch" id="edit-client-field" hidden>
+        <input type="checkbox" id="edit-client_side" />
+        <span>Устанавливать игрокам</span>
+      </label>
       <label class="switch">
         <input type="checkbox" id="edit-server_side" />
-        <span>Нужен и на сервере — заливать при синхронизации</span>
+        <span>Устанавливать на сервере при синхронизации</span>
       </label>
       <div class="field-pair">
         <label class="field">Загрузчик
@@ -432,6 +538,7 @@
 
   <script src="properties-schema.js"></script>
   <script src="players.js"></script>
-  <script src="app.js"></script>
+  <script src="packs.js"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

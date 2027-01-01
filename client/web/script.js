@@ -95,6 +95,7 @@ function setPlayButtonBusy(isBusy) {
   document.getElementById("btn-play").disabled = isBusy && !gameRunning;
   document.getElementById("btn-reinstall").disabled = isBusy || gameRunning;
   renderPlayLabel(0);
+  addons.gameStateChanged();
 }
 
 function setGameRunning(running) {
@@ -219,11 +220,13 @@ function renderMods(mods) {
 }
 
 async function loadMods() {
+  const list = document.getElementById("mods-list");
+  list.textContent = "Загружаем моды…";
   const result = await window.pywebview.api.get_optional_mods();
   if (result.ok) {
     renderMods(result.data);
   } else {
-    setStatus(`Ошибка загрузки модов: ${result.error}`);
+    list.textContent = result.error;
   }
 }
 
@@ -613,10 +616,7 @@ function initEventHandlers() {
     openPanel("panel-settings");
   });
 
-  document.getElementById("btn-mods").addEventListener("click", async () => {
-    await loadMods();
-    openPanel("panel-mods");
-  });
+  addons.init();
 
   document.getElementById("btn-skin").addEventListener("click", async () => {
     openPanel("panel-skin");

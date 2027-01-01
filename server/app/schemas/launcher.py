@@ -41,5 +41,6 @@ class ServerProfileOut(BaseModel):
     server_address: str
     server_port: int
     client_zip_url: str | None = None
+    zip_mods_key: str | None = None
 
     model_config = {"from_attributes": True}

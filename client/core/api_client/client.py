@@ -1,5 +1,6 @@
 import base64
 import json
+import re
 from urllib.parse import urljoin
 
 import requests
@@ -53,7 +54,38 @@ class ApiClient:
         return self._get_dict("/api/v1/launcher/version")
 
     def get_profile(self) -> dict:
-        return self._get_dict("/api/v1/launcher/profile?supports_client_zip=true")
+        return self._get_dict("/api/v1/launcher/profile?supports_client_zip=true&supports_zip_mods=true")
+
+    def get_packs(self) -> dict:
+        """Принимаем только закреплённые ZIP с сервера лаунчера или CDN Modrinth."""
+        try:
+            data = self._get_dict("/api/v1/packs")
+            for pack in data["items"]:
+                url = self.resolve_url(pack["url"])
+                own_url = self.resolve_url(f"/pack-files/{pack['sha512']}.zip")
+                if url != own_url and not url.startswith("https://cdn.modrinth.com/"):
+                    raise ValueError
+                pack["url"] = url
+            return data
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ApiError("Некорректный ответ каталога дополнений") from exc
+
+    def get_mod_overlay(self, key: str) -> dict:
+        if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key):
+            raise ApiError("Некорректный ключ модов ZIP-сборки")
+        try:
+            data = self._get_dict(f"/api/v1/mods/overlay?key={key}")
+            if not all(isinstance(data[k], list) for k in ("required", "optional", "disabled")):
+                raise ValueError
+            if any(type(m["id"]) is not int for m in data["required"] + data["optional"]):
+                raise ValueError
+            return {
+                "required": self._with_resolved_urls(data["required"]),
+                "optional": self._with_resolved_urls(data["optional"]),
+                "disabled": data["disabled"],
+            }
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ApiError("Сервер вернул некорректный список модов ZIP-сборки") from exc
 
     def get_authlib_jars(self) -> list[dict]:
         return self._with_resolved_urls(self._get("/api/v1/launcher/authlib-jars", {}))

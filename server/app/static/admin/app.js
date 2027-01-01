@@ -101,6 +101,7 @@ function confirmDialog({ title, body, ok, danger = false }) {
 function showScreen(name) {
   if (name === "login") {
     stopTimers();
+    packsAdmin.reset();
     $("dlg-player").close();
     $("players-list").replaceChildren();
   }
@@ -137,17 +138,34 @@ function fillVersionHints() {
 
 function matchesProfile(mod) {
   const p = state.profile;
-  return !!p && mod.loader.toLowerCase() === p.loader.toLowerCase() && mod.mc_version === p.mc_version;
+  return !!p && mod.loader.toLowerCase() === p.loader.toLowerCase() && mod.mc_version === p.mc_version
+    && (mod.zip_mods_key ?? null) === (p.zip_mods_key ?? null);
 }
 
 // --- данные ----------------------------------------------------------------
 
+function setProfile(profile) {
+  packsAdmin.reset();
+  for (const id of ["dlg-add", "dlg-modrinth", "dlg-edit"]) $(id).close();
+  state.profile = profile;
+  state.server = null;
+  syncOpen = false;
+  $("mods-all-versions").checked = false;
+  $("mods-search").value = "";
+  setModsFilter("all");
+  $("mr-query").value = "";
+  mrType = "required";
+  syncMrType();
+  $("zip-form").reset();
+  loadZipExclusions();
+}
+
 async function loadProfile() {
   try {
-    state.profile = await api("/admin/profile");
+    setProfile(await api("/admin/profile"));
   } catch (err) {
+    setProfile(null);
     if (err.status !== 404) throw err;
-    state.profile = null;
   }
 }
 
@@ -179,6 +197,7 @@ async function refreshAll() {
 function renderAll() {
   renderOverview();
   renderMods();
+  packsAdmin.irisHint();
   renderStatusbar();
   fillVersionHints();
   if (!profileEdited) fillProfileForm();
@@ -315,7 +334,8 @@ async function serverAction(action) {
 function renderOverview() {
   const p = state.profile;
   const forProfile = state.mods.filter(matchesProfile);
-  const required = forProfile.filter((m) => m.mod_type === "required");
+  const clientMods = forProfile.filter((m) => m.client_side !== false);
+  const required = clientMods.filter((m) => m.mod_type === "required");
   const checks = [];
 
   checks.push(p
@@ -329,13 +349,19 @@ function renderOverview() {
   if (p) {
     if (p.loader === "vanilla") {
       checks.push({ level: "ok", title: "Моды не нужны", detail: "Профиль vanilla — лаунчер ставит игру без модов." });
+    } else if (p.zip_mods_key) {
+      checks.push({
+        level: "ok", title: "Базовая сборка из ZIP",
+        detail: `Обязательных дополнений — ${required.length}, необязательных — ${clientMods.length - required.length}, только для сервера — ${forProfile.length - clientMods.length}.`,
+        link: ["#/mods", "Открыть"],
+      });
     } else if (required.length) {
       checks.push({ level: "ok", title: `Обязательных модов: ${required.length}`, detail: `Необязательных: ${forProfile.length - required.length}`, link: ["#/mods", "Открыть"] });
     } else {
       const other = state.mods.length - forProfile.length;
       checks.push({
         level: "warn", title: "Для этого профиля нет обязательных модов",
-        detail: other ? `Загружено модов для других версий: ${other}.` : "Игроки зайдут без модов.",
+        detail: other ? `Модов для других профилей — ${other}.` : "Игроки зайдут без обязательных модов.",
         link: ["#/mods", "Добавить"],
       });
     }
@@ -343,7 +369,7 @@ function renderOverview() {
 
   const plan = state.server?.plan;
   if (plan && planHasChanges(plan)) {
-    checks.push({ level: "warn", title: "Сервер расходится с профилем", detail: planSummary(plan), link: ["#/mods", "Залить"] });
+    checks.push({ level: "warn", title: "Сервер расходится с профилем", detail: planSummary(plan), link: ["#/mods", "Сверить"] });
   }
 
   if (state.authlib === null) {
@@ -391,25 +417,30 @@ const AUTHLIB_STATE = {
 let syncOpen = false;
 
 function planHasChanges(r) {
-  return !!(r.mods_upload.length || r.mods_remove.length || Object.values(r.authlib).includes("to_patch"));
+  return !!(r.mods_upload.length || r.mods_remove.length || r.mods_restore?.length || Object.values(r.authlib).includes("to_patch"));
 }
 
 function planSummary(r) {
   const patch = Object.values(r.authlib).filter((s) => s === "to_patch").length;
   return [
     r.mods_upload.length && `залить ${r.mods_upload.length} ${plural(r.mods_upload.length, "мод", "мода", "модов")}`,
-    r.mods_remove.length && `убрать ${r.mods_remove.length} лишних`,
+    r.mods_remove.length && `убрать ${r.mods_remove.length} ${plural(r.mods_remove.length, "мод", "мода", "модов")}`,
+    r.mods_restore?.length && `восстановить ${r.mods_restore.length} ${plural(r.mods_restore.length, "мод", "мода", "модов")}`,
     patch && "заменить authlib",
   ].filter(Boolean).join(", ");
 }
 
 async function checkServer() {
   if (!state.connection || state.server?.loading) return;
-  state.server = { loading: true };
+  const checking = { loading: true };
+  state.server = checking;
   renderMods();
   try {
-    state.server = { plan: await api("/admin/server/sync"), at: new Date() };
+    const plan = await api("/admin/server/sync");
+    if (state.server !== checking) return;
+    state.server = { plan, at: new Date() };
   } catch (err) {
+    if (state.server !== checking) return;
     state.server = { error: err.message };
   }
   renderMods();
@@ -418,33 +449,38 @@ async function checkServer() {
 
 // Набор модов поменялся — сверка устарела.
 function staleServer() {
-  if (state.server?.plan) checkServer();
+  if (!state.server) return;
+  state.server = null;
+  checkServer();
 }
 
 async function applySync() {
   const plan = state.server?.plan;
   if (!plan) return;
   const ok = await confirmDialog({
-    title: "Залить на сервер?",
+    title: "Применить изменения на сервере?",
     body: [
-      el("p", { text: `Сделаю: ${planSummary(plan)}.` }),
-      el("p", { class: "muted small", text: "Лишние моды не удаляются, а переезжают в mods_removed/. Оригинальный authlib остаётся рядом как .orig." }),
+      el("p", { text: `Нужно ${planSummary(plan)}.` }),
+      el("p", { class: "muted small", text: "Убранные моды сохраняются в mods_removed/. Оригинальный authlib остаётся рядом как .orig." }),
     ],
-    ok: "Залить",
+    ok: "Применить",
   });
-  if (!ok) return;
+  if (!ok || state.server?.plan !== plan) return;
   state.server = { ...state.server, applying: true };
   renderMods();
   try {
     const r = await api("/admin/server/sync", jsonBody("POST", { plan_id: plan.plan_id }));
+    if (state.server?.plan !== plan) return;
     // После заливки сервер совпадает с профилем — перечитывать не нужно.
     state.server = {
-      plan: { ...r, mods_ok: [...r.mods_ok, ...r.mods_upload].sort(), mods_upload: [], mods_remove: [],
+      plan: { ...r, mods_ok: [...r.mods_ok, ...r.mods_upload, ...(r.mods_restore ?? [])].sort(),
+        mods_upload: [], mods_remove: [], mods_restore: [],
         authlib: Object.fromEntries(Object.entries(r.authlib).map(([v, s]) => [v, s === "to_patch" ? "patched" : s])) },
       at: new Date(), applied: r,
     };
     syncOpen = true;
   } catch (err) {
+    if (state.server?.plan !== plan) return;
     if (err.status === 409) {
       toast("На сервере что-то поменялось с момента проверки — сверяю заново", true);
       state.server = null;
@@ -499,16 +535,19 @@ function renderSync() {
 
   if (s.applied) {
     box.classList.add("ok");
-    text.replaceChildren(el("strong", { text: "Залито на сервер" }), el("span", { text: "Изменения вступят в силу после перезапуска сервера." }));
+    text.replaceChildren(el("strong", { text: "Сервер синхронизирован" }), el("span", { text: "Изменения вступят в силу после перезапуска сервера." }));
     if (state.status?.can_control) actions.append(el("button", { class: "btn btn-sm btn-primary", type: "button", text: "Перезапустить", onclick: () => serverAction("restart") }));
   } else if (changes) {
     box.classList.add("warn");
     text.replaceChildren(el("strong", { text: "Сервер расходится с профилем" }), el("span", { text: `Нужно ${planSummary(r)}.` }));
   } else {
     box.classList.add(noAuthlib ? "bad" : "ok");
+    const matched = state.profile?.zip_mods_key ? "Дополнения и исключения совпадают" : "Сервер совпадает с профилем";
     text.replaceChildren(
-      el("strong", { text: noAuthlib ? "Моды совпадают, но authlib не готов" : "Сервер совпадает с профилем" }),
-      el("span", { text: `На сервере ${onServer} ${plural(onServer, "мод", "мода", "модов")}. Сверено в ${timeShort(s.at)}.` }));
+      el("strong", { text: noAuthlib ? "Моды совпадают, но authlib не готов" : matched }),
+      el("span", { text: state.profile?.zip_mods_key
+        ? `Сверено в ${timeShort(s.at)}. Остальные файлы сборки не проверяются.`
+        : `На сервере ${onServer} ${plural(onServer, "мод", "мода", "модов")}. Сверено в ${timeShort(s.at)}.` }));
   }
 
   actions.append(
@@ -516,13 +555,15 @@ function renderSync() {
     el("button", { class: "btn btn-sm btn-ghost", type: "button", text: "Сверить заново", disabled: s.applying, onclick: () => { state.server = null; checkServer(); } }),
   );
   if (changes && !s.applied) {
-    actions.append(el("button", { class: "btn btn-sm btn-primary", type: "button", disabled: s.applying, text: s.applying ? "Заливаю…" : "Залить на сервер", onclick: applySync }));
+    actions.append(el("button", { class: "btn btn-sm btn-primary", type: "button", disabled: s.applying,
+      text: s.applying ? "Применяю…" : state.profile?.zip_mods_key ? "Синхронизировать" : "Залить на сервер", onclick: applySync }));
   }
 
   if (!syncOpen) return;
   body.hidden = false;
   const rows = [
     ...r.mods_upload.map((n) => ["add", "залить", n]),
+    ...(r.mods_restore ?? []).map((n) => ["add", "восстановить", n]),
     ...r.mods_remove.map((n) => ["del", "в mods_removed/", n]),
     ...r.mods_ok.map((n) => ["same", "на месте", n]),
   ];
@@ -531,31 +572,104 @@ function renderSync() {
     el("h3", { text: "mods/" }),
     rows.length
       ? el("ul", { class: "diff" }, rows.map(([cls, what, name]) => el("li", { class: cls }, el("span", { class: "diff-op", text: what }), el("span", { class: "mono", text: name }))))
-      : el("p", { class: "muted small", text: "Серверных модов в профиле нет." }),
+      : el("p", { class: "muted small", text: state.profile?.zip_mods_key ? "Изменений в папке mods/ нет." : "Серверных модов в профиле нет." }),
     el("h3", { text: "authlib" }),
     authlib.length
       ? el("ul", { class: "diff" }, authlib.map(([v, st]) => el("li", { class: AUTHLIB_STATE[st][0] }, el("span", { class: "diff-op", text: AUTHLIB_STATE[st][1] }), el("span", { class: "mono", text: v }))))
       : el("p", { class: "small bad-text", text: "authlib не найден в libraries/ — сервер ещё не запускался или устроен иначе (vanilla распаковывает библиотеки при старте)." }),
-    s.applied?.backup_dir ? el("p", { class: "muted small mono", text: `Бэкап: ${s.applied.backup_dir}` }) : null,
   );
+  if (s.applied?.backup_dir) body.append(el("p", { class: "muted small mono", text: `Резервная копия в ${s.applied.backup_dir}` }));
 }
 
 function serverModState(mod) {
   const plan = state.server?.plan;
   if (!plan || !matchesProfile(mod) || mod.server_side === false) return null;
   if (plan.mods_ok.includes(mod.file_name)) return "ok";
+  if (plan.mods_restore?.includes(mod.file_name)) return "restore";
   if (plan.mods_upload.includes(mod.file_name)) return "missing";
   return null; // добавлен после проверки
+}
+
+// --- исключения из базового ZIP ---------------------------------------------
+
+function setZipBusy(busy) {
+  for (const control of $("zip-exclusions").querySelectorAll("input, button")) control.disabled = busy;
+}
+
+async function loadZipExclusions() {
+  const profile = state.profile;
+  const key = profile?.zip_mods_key;
+  const list = $("zip-list");
+  $("zip-exclusions").hidden = !key;
+  list.replaceChildren();
+  if (!key) return;
+  setZipBusy(true);
+  try {
+    const rules = await api(`/admin/zip-exclusions?key=${encodeURIComponent(key)}`);
+    if (profile !== state.profile) return;
+    if (rules.length) {
+      list.append(el("ul", { class: "mods" }, rules.map((rule) => el("li", { class: "mod" },
+        el("div", { class: "mod-main" },
+          el("div", { class: "mono", text: rule.file_name }),
+          el("div", { class: "muted small", text: rule.client_side
+            ? (rule.server_side ? "У игроков и на сервере" : "У игроков") : "На сервере" })),
+        el("button", { class: "btn btn-sm", type: "button", text: "Восстановить",
+          "aria-label": `Восстановить ${rule.file_name}`, onclick: () => changeZipExclusion(profile, rule.id) }),
+      ))));
+    }
+    setZipBusy(false);
+  } catch (err) {
+    if (profile !== state.profile) return;
+    list.replaceChildren(el("p", { class: "error-text", text: err.message }),
+      el("button", { class: "btn btn-sm", type: "button",
+        text: err.status === 409 ? "Обновить страницу" : "Повторить",
+        onclick: err.status === 409 ? () => location.reload() : loadZipExclusions }));
+  }
+}
+
+async function changeZipExclusion(profile, id = null) {
+  const key = profile?.zip_mods_key;
+  if (!key || profile !== state.profile) return;
+  const rule = { key, file_name: $("zip-file").value, client_side: $("zip-client").checked, server_side: $("zip-server").checked };
+  if (id === null && !rule.client_side && !rule.server_side) {
+    toast("Выберите, где исключить файл", true);
+    return;
+  }
+  setZipBusy(true);
+  try {
+    if (id === null) await api("/admin/zip-exclusions", jsonBody("POST", rule));
+    else await api(`/admin/zip-exclusions/${id}?key=${encodeURIComponent(key)}`, { method: "DELETE" });
+    if (profile !== state.profile) return;
+    if (id === null) $("zip-form").reset();
+    toast(id === null ? "Файл добавлен в исключения" : "Исключение снято");
+    staleServer();
+    await loadZipExclusions();
+  } catch (err) {
+    if (profile !== state.profile) return;
+    setZipBusy(false);
+    toast(err.message, true);
+  }
 }
 
 // --- моды: список --------------------------------------------------------------
 
 let modsFilter = "all";
 
+function setModsFilter(value) {
+  modsFilter = value;
+  for (const b of $("mods-filter").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.filter === value));
+}
+
+function modGroup(mod) {
+  return mod.client_side === false ? "server" : mod.mod_type;
+}
+
 function renderMods() {
   renderSync();
   const p = state.profile;
-  $("mods-lead").textContent = p
+  $("mods-lead").textContent = p?.zip_mods_key
+    ? `Дополнения к ZIP для ${p.loader} ${p.mc_version}. Остальные файлы сборки сохраняются.`
+    : p
     ? (p.loader === "vanilla" ? "Профиль vanilla — лаунчер ставит игру без модов." : `Под профиль ${p.loader} ${p.mc_version}. Лаунчер скачивает их игрокам, серверные — заливаются на сервер.`)
     : "Сначала задайте профиль сервера в разделе «Подключение».";
 
@@ -564,10 +678,10 @@ function renderMods() {
   const showAll = $("mods-all-versions").checked;
   const visible = state.mods.filter((m) =>
     (showAll || matchesProfile(m)) &&
-    (modsFilter === "all" || m.mod_type === modsFilter) &&
+    (modsFilter === "all" || modGroup(m) === modsFilter) &&
     (!query || m.name.toLowerCase().includes(query) || m.file_name.toLowerCase().includes(query)));
 
-  const stray = (!query && state.server?.plan?.mods_remove) || [];
+  const stray = (!p?.zip_mods_key && !query && state.server?.plan?.mods_remove) || [];
   const strayBlock = stray.length ? [
     el("div", { class: "group-title" }, el("h2", { text: "Есть только на сервере" }), el("span", { class: "count", text: String(stray.length) })),
     el("p", { class: "group-hint", text: "Лежат в mods/ сервера, но в профиле не отмечены как серверные. При заливке переедут в mods_removed/. Нужный — загрузите сюда." }),
@@ -575,24 +689,26 @@ function renderMods() {
   ] : [];
 
   if (!visible.length) {
-    const hiddenOther = !showAll && state.mods.length && !query;
+    const hiddenOther = !showAll && state.mods.some((m) => !matchesProfile(m)) && !query;
     root.replaceChildren(el("div", { class: "empty" },
-      el("p", { class: "empty-title", text: query ? `Среди загруженных нет «${$("mods-search").value.trim()}»` : hiddenOther ? "Для текущего профиля модов нет" : "Модов пока нет" }),
-      el("p", { text: query ? "Поищите его на Modrinth — добавлю вместе с зависимостями." : hiddenOther ? `Загружено для других версий: ${state.mods.length}. Включите «Другие версии», чтобы их увидеть.` : "Загрузите jar или найдите мод на Modrinth." }),
+      el("p", { class: "empty-title", text: query ? `Среди загруженных нет «${$("mods-search").value.trim()}»`
+        : modsFilter !== "all" ? "Нет модов этого типа" : p?.zip_mods_key ? "Для этого ZIP дополнений пока нет" : "Для текущего профиля модов нет" }),
+      el("p", { text: query ? "Поищите его на Modrinth — добавлю вместе с зависимостями." : hiddenOther ? "Чтобы увидеть остальные моды, включите «Другие профили»." : "Загрузите jar или найдите мод на Modrinth." }),
       el("div", { class: "empty-actions" },
-        el("button", { class: "btn btn-primary", type: "button", text: query ? "Искать на Modrinth" : "Найти на Modrinth", onclick: openModrinth }),
+        el("button", { class: "btn btn-primary", type: "button", text: query ? "Искать на Modrinth" : "Найти на Modrinth", onclick: () => openModrinth() }),
         query ? null : el("button", { class: "btn", type: "button", text: "Загрузить jar", onclick: openAddDialog })),
     ), ...strayBlock);
     return;
   }
 
   const groups = [
-    ["required", "Обязательные", "Скачиваются всем игрокам. Лишние моды у игрока удаляются."],
+    ["required", "Обязательные", p?.zip_mods_key || showAll ? "Скачиваются всем игрокам." : "Скачиваются всем игрокам. Лишние моды у игрока удаляются."],
     ["optional", "Необязательные", "Игрок сам включает их в лаунчере."],
+    ["server", "Только на сервере", "Устанавливаются при синхронизации сервера."],
   ];
   const blocks = [];
   for (const [type, title, hint] of groups) {
-    const items = visible.filter((m) => m.mod_type === type);
+    const items = visible.filter((m) => modGroup(m) === type);
     if (!items.length) continue;
     blocks.push(
       el("div", { class: "group-title" }, el("h2", { text: title }), el("span", { class: "count", text: String(items.length) })),
@@ -605,15 +721,17 @@ function renderMods() {
 
 function modRow(mod) {
   const other = !matchesProfile(mod);
+  const scope = mod.zip_mods_key ? `ZIP ${mod.zip_mods_key.slice(0, 8)}` : "без ZIP";
   const srv = serverModState(mod);
   const where = mod.server_side === false
     ? el("span", { class: "tag", text: "только у игроков" })
     : srv === "ok" ? el("span", { class: "tag tag-ok", text: "на сервере" })
+    : srv === "restore" ? el("span", { class: "tag tag-warn", text: "к восстановлению" })
     : srv === "missing" ? el("span", { class: "tag tag-warn", text: "не залит" })
     : null;
   return el("li", { class: other ? "mod other" : "mod" },
     el("div", { class: "mod-main" },
-      el("div", { class: "mod-name" }, el("span", { text: mod.name }), other ? el("span", { class: "tag tag-warn", text: `${mod.loader} ${mod.mc_version}` }) : null, where),
+      el("div", { class: "mod-name" }, el("span", { text: mod.name }), other ? el("span", { class: "tag tag-warn", text: `${mod.loader} ${mod.mc_version}, ${scope}` }) : null, where),
       mod.description ? el("div", { class: "mod-desc", text: mod.description }) : null,
       el("div", { class: "mod-file mono", text: `${mod.file_name}, ${formatSize(mod.size)}` }),
     ),
@@ -628,14 +746,13 @@ function modRow(mod) {
 
 let mrType = "required";
 
-function openModrinth() {
+function openModrinth(query = $("mods-search").value.trim()) {
   const p = state.profile;
   $("mr-profile").textContent = p
-    ? `Ищу версии под ${p.loader} ${p.mc_version}.`
+    ? `Ищу ${p.zip_mods_key ? "дополнения к ZIP" : "версии"} под ${p.loader} ${p.mc_version}.`
     : "Сначала задайте профиль сервера — моды ищутся под его загрузчик и версию.";
   $("mr-results").replaceChildren();
-  const query = $("mods-search").value.trim();
-  if (query) $("mr-query").value = query;
+  $("mr-query").value = query;
   $("dlg-modrinth").showModal();
   $("mr-query").focus();
   if (query) $("mr-form").requestSubmit();
@@ -655,25 +772,76 @@ const SIDE_LABEL = { required: "нужен", optional: "по желанию", un
 
 async function searchModrinth(event) {
   event.preventDefault();
+  const profile = state.profile;
   const root = $("mr-results");
   root.replaceChildren(el("li", { class: "muted", text: "Ищу…" }));
   try {
     const hits = await api(`/admin/modrinth/search?q=${encodeURIComponent($("mr-query").value.trim())}`);
+    if (profile !== state.profile) return;
     root.replaceChildren(...(hits.length ? hits.map(modrinthRow) : [el("li", { class: "muted", text: "Под этот профиль ничего не нашлось" })]));
   } catch (err) {
+    if (profile !== state.profile) return;
     root.replaceChildren(el("li", { class: "error-text", text: err.message }));
   }
 }
 
 function modrinthRow(hit) {
+  const key = state.profile?.zip_mods_key;
   const installedIds = new Set(state.mods.filter(matchesProfile).map((m) => m.modrinth_project_id).filter(Boolean));
   const already = installedIds.has(hit.project_id);
+  const chooser = el("button", { class: "btn btn-sm btn-ghost", type: "button", text: "Версии" });
+  const versions = el("select", { "aria-label": "Версия " + hit.title });
+  const details = el("div", { class: "mr-meta", "aria-live": "polite" });
+  const picker = el("div", { class: "mr-picker", hidden: true }, versions, details);
   const btn = el("button", { class: "btn btn-sm btn-primary", type: "button", text: already ? "Уже добавлен" : "Добавить", disabled: already });
+  chooser.addEventListener("click", async () => {
+    chooser.disabled = btn.disabled = true;
+    chooser.textContent = "Загрузка…";
+    details.textContent = "";
+    try {
+      const params = new URLSearchParams({ project_id: hit.project_id });
+      if (key) params.set("zip_mods_key", key);
+      const available = await api("/admin/modrinth/versions?" + params);
+      if (!picker.isConnected) return;
+      const labels = { release: "релиз", beta: "бета", alpha: "альфа" };
+      versions.replaceChildren(
+        el("option", { value: "", text: "Автовыбор при добавлении" }),
+        ...available.map((v) => el("option", {
+          value: v.version_id, text: v.version + " · " + (labels[v.version_type] || v.version_type),
+        })),
+      );
+      versions.onchange = () => {
+        const selected = available.find((v) => v.version_id === versions.value);
+        details.textContent = selected?.file_name || "Предпочтение отдаётся последнему релизу.";
+      };
+      versions.onchange();
+      chooser.hidden = true;
+      picker.hidden = false;
+      if (!available.length) {
+        details.textContent = "Для этой сборки нет подходящих файлов.";
+        versions.disabled = true;
+        return;
+      }
+      versions.hidden = false;
+      versions.focus();
+    } catch (err) {
+      chooser.textContent = "Версии";
+      chooser.disabled = false;
+      picker.hidden = false;
+      versions.hidden = true;
+      details.textContent = err.message;
+      return;
+    }
+    btn.disabled = false;
+  });
   btn.addEventListener("click", async () => {
-    btn.disabled = true;
+    btn.disabled = versions.disabled = chooser.disabled = true;
     btn.textContent = "Скачиваю…";
     try {
-      const res = await api("/admin/modrinth/install", jsonBody("POST", { project_id: hit.project_id, mod_type: mrType }));
+      const res = await api("/admin/modrinth/install", jsonBody("POST", {
+        project_id: hit.project_id, mod_type: mrType, zip_mods_key: key ?? undefined,
+        version_id: versions.value || undefined,
+      }));
       const names = res.installed.map((m) => m.name);
       btn.textContent = "Добавлен";
       toast(names.length ? `Добавлено: ${names.join(", ")}` : `Уже есть: ${res.skipped.join(", ")}`);
@@ -681,16 +849,19 @@ function modrinthRow(hit) {
       renderAll();
       staleServer();
     } catch (err) {
-      btn.disabled = false;
+      btn.disabled = versions.disabled = chooser.disabled = false;
       btn.textContent = "Добавить";
-      toast(err.message, true);
+      picker.hidden = false;
+      if (!versions.options.length) versions.hidden = true;
+      details.textContent = err.message;
     }
   });
   return el("li", {},
     hit.icon_url ? el("img", { src: hit.icon_url, alt: "", loading: "lazy" }) : el("div", { class: "mr-noicon" }),
     el("div", {}, el("div", { class: "mr-title", text: hit.title }),
       el("div", { class: "mr-meta", text: `${formatDownloads(hit.downloads)} загрузок. Клиент: ${SIDE_LABEL[hit.client_side] || "?"}, сервер: ${SIDE_LABEL[hit.server_side] || "?"}` })),
-    btn,
+    el("div", { class: "mr-actions" }, !already && chooser, btn),
+    !already && picker,
     hit.description ? el("div", { class: "mr-desc", text: hit.description }) : null,
   );
 }
@@ -698,9 +869,16 @@ function modrinthRow(hit) {
 // --- удаление и редактирование мода ---------------------------------------------
 
 async function askDelete(mod) {
+  const detail = mod.zip_mods_key
+    ? [
+      mod.client_side !== false && "Лаунчер уберёт дополнение при следующем запуске этой сборки.",
+      mod.server_side !== false && "На сервере дополнение будет убрано при синхронизации.",
+      "Остальные файлы сохранятся.",
+    ].filter(Boolean).join(" ")
+    : "Мод пропадёт из списка, файл удалится. Игроки перестанут получать его при следующем запуске лаунчера.";
   const ok = await confirmDialog({
     title: `Удалить «${mod.name}»?`,
-    body: [el("p", { class: "mono small", text: mod.file_name }), "Мод пропадёт из списка, файл удалится. Игроки перестанут получать его при следующем запуске лаунчера."],
+    body: [el("p", { class: "mono small", text: mod.file_name }), detail],
     ok: "Удалить", danger: true,
   });
   if (!ok) return;
@@ -724,6 +902,7 @@ function editValues() {
     mod_type: editing.type,
     loader: $("edit-loader").value,
     mc_version: $("edit-mc_version").value.trim(),
+    client_side: $("edit-client_side").checked,
     server_side: $("edit-server_side").checked,
   };
 }
@@ -731,7 +910,8 @@ function editValues() {
 function editChanges() {
   const values = editValues();
   // Исходные значения приводим к виду формы, иначе "" vs null дают «изменения» без правок.
-  const orig = { ...editing.mod, description: editing.mod.description || null, server_side: editing.mod.server_side !== false };
+  const orig = { ...editing.mod, description: editing.mod.description || null,
+    client_side: editing.mod.client_side !== false, server_side: editing.mod.server_side !== false };
   const changes = {};
   for (const key of Object.keys(values)) {
     const was = key === "loader" ? orig.loader.toLowerCase() : (orig[key] ?? null);
@@ -745,7 +925,8 @@ function syncEdit() {
     btn.setAttribute("aria-pressed", String(btn.dataset.type === editing.type));
   }
   const v = editValues();
-  $("edit-save").disabled = !(v.name && v.loader && v.mc_version && Object.keys(editChanges()).length);
+  $("edit-type-field").hidden = !v.client_side;
+  $("edit-save").disabled = !(v.name && v.loader && v.mc_version && (v.client_side || v.server_side) && Object.keys(editChanges()).length);
 }
 
 function openEdit(mod) {
@@ -755,6 +936,9 @@ function openEdit(mod) {
   $("edit-description").value = mod.description || "";
   setLoader($("edit-loader"), mod.loader);
   $("edit-mc_version").value = mod.mc_version;
+  $("edit-loader").disabled = $("edit-mc_version").disabled = !!mod.zip_mods_key;
+  $("edit-client-field").hidden = !mod.zip_mods_key;
+  $("edit-client_side").checked = mod.client_side !== false;
   $("edit-server_side").checked = mod.server_side !== false;
   syncEdit();
   $("dlg-edit").showModal();
@@ -793,6 +977,10 @@ function guessName(fileName) {
 function openAddDialog() {
   queue = [];
   bulkType = "required";
+  const zip = !!state.profile?.zip_mods_key;
+  $("add-sides").hidden = !zip;
+  $("add-client_side").checked = $("add-server_side").checked = true;
+  $("add-loader").disabled = $("add-mc_version").disabled = zip;
   setLoader($("add-loader"), state.profile?.loader !== "vanilla" ? state.profile?.loader : "");
   $("add-mc_version").value = state.profile?.mc_version || "";
   syncBulkType();
@@ -833,6 +1021,8 @@ function renderQueue() {
   const list = $("add-queue");
   list.replaceChildren();
   $("add-defaults").hidden = !queue.length;
+  const client = $("add-client_side").checked;
+  $("add-type-field").hidden = !client;
 
   for (const item of queue) {
     const locked = item.status === "busy" || item.status === "ok";
@@ -846,7 +1036,7 @@ function renderQueue() {
     });
     const li = el("li", {},
       nameInput,
-      locked ? el("span") : typeToggle(item),
+      locked || !client ? el("span") : typeToggle(item),
       locked ? el("span") : el("button", {
         class: "btn btn-ghost btn-sm", type: "button", text: "Убрать",
         onclick: () => { queue.splice(queue.indexOf(item), 1); renderQueue(); },
@@ -868,8 +1058,10 @@ function pending() {
 
 function updateSubmit() {
   const todo = pending();
-  const valid = todo.length && todo.every((q) => q.name.trim());
-  $("add-submit").disabled = !valid || queue.some((q) => q.status === "busy");
+  const busy = queue.some((q) => q.status === "busy");
+  const valid = todo.length && todo.every((q) => q.name.trim()) && ($("add-client_side").checked || $("add-server_side").checked);
+  $("add-client_side").disabled = $("add-server_side").disabled = busy;
+  $("add-submit").disabled = !valid || busy;
   $("add-submit").textContent = todo.length > 1 ? `Загрузить ${todo.length}` : "Загрузить";
   $("add-summary").textContent = queue.length
     ? `${queue.length} ${plural(queue.length, "файл", "файла", "файлов")} для ${$("add-loader").value || "?"} ${$("add-mc_version").value || "?"}`
@@ -877,6 +1069,10 @@ function updateSubmit() {
 }
 
 async function submitUpload() {
+  const profile = state.profile;
+  const batch = queue;
+  const clientSide = $("add-client_side").checked;
+  const serverSide = $("add-server_side").checked;
   const loader = $("add-loader").value.trim();
   const mcVersion = $("add-mc_version").value.trim();
   if (!loader || !mcVersion) {
@@ -885,6 +1081,7 @@ async function submitUpload() {
   }
   $("add-submit").disabled = true;
   for (const item of pending()) {
+    if (profile !== state.profile) break;
     item.status = "busy";
     renderQueue();
     const form = new FormData();
@@ -893,6 +1090,11 @@ async function submitUpload() {
     form.append("mod_type", item.type);
     form.append("loader", loader);
     form.append("mc_version", mcVersion);
+    if (profile?.zip_mods_key) {
+      form.append("zip_mods_key", profile.zip_mods_key);
+      form.append("client_side", clientSide);
+      form.append("server_side", serverSide);
+    }
     form.append("file", item.file);
     try {
       await api("/admin/mods", { method: "POST", body: form });
@@ -903,11 +1105,12 @@ async function submitUpload() {
     }
     renderQueue();
   }
-  const done = queue.filter((q) => q.status === "ok").length;
-  const failed = queue.filter((q) => q.status === "err").length;
+  const done = batch.filter((q) => q.status === "ok").length;
+  const failed = batch.filter((q) => q.status === "err").length;
   await loadMods();
   renderAll();
   if (done) staleServer();
+  if (batch !== queue || profile !== state.profile) return;
   if (!failed) {
     $("dlg-add").close();
     toast(`Загружено: ${done}`);
@@ -1291,11 +1494,17 @@ async function saveProfile(event) {
   const payload = profileFromForm();
   if ($("profile-loader").value === "vanilla") payload.loader_version = null;
   try {
-    state.profile = await api("/admin/profile", jsonBody("PUT", payload));
+    const profile = await api("/admin/profile", jsonBody("PUT", payload));
+    const packChanged = state.profile?.zip_mods_key !== profile.zip_mods_key;
+    setProfile(profile);
     profileEdited = false;
-    state.server = null;
     renderAll();
+    if (currentPage === "packs") packsAdmin.load();
     toast("Профиль сохранён");
+    if (packChanged) {
+      await loadMods();
+      renderAll();
+    }
   } catch (err) {
     toast(err.message, true);
   }
@@ -1423,7 +1632,7 @@ async function testConnection() {
 
 // --- роутинг ---------------------------------------------------------------
 
-const PAGES = ["overview", "mods", "players", "console", "properties", "settings"];
+const PAGES = ["overview", "mods", "packs", "players", "console", "properties", "settings"];
 let currentPage = null;
 
 async function route() {
@@ -1437,6 +1646,7 @@ async function route() {
     }
     propEdits = {};
   }
+  if (currentPage === "packs" && page !== "packs") $("dlg-pack").close();
   currentPage = page;
   for (const section of document.querySelectorAll(".page")) section.hidden = section.dataset.page !== page;
   for (const link of document.querySelectorAll("#nav a")) {
@@ -1449,6 +1659,7 @@ async function route() {
     else renderProps();
   }
   if (page === "players" && getToken()) refreshPlayers();
+  if (page === "packs" && getToken()) packsAdmin.load();
   if (page === "console") enterConsole();
   else leaveConsole();
   window.scrollTo(0, 0);
@@ -1477,6 +1688,7 @@ function onSegmented(id, fn) {
 
 function init() {
   initPlayers();
+  packsAdmin.init();
   fillLoaderSelects();
   $("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1506,8 +1718,12 @@ function init() {
   $("sb-refresh").addEventListener("click", loadStatus);
 
   // моды
+  $("zip-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    changeZipExclusion(state.profile);
+  });
   $("btn-add-mods").addEventListener("click", openAddDialog);
-  $("btn-modrinth").addEventListener("click", openModrinth);
+  $("btn-modrinth").addEventListener("click", () => openModrinth());
   $("mr-form").addEventListener("submit", searchModrinth);
   onSegmented("mr-type", (btn) => { mrType = btn.dataset.type; syncMrType(); });
   $("mods-search").addEventListener("input", renderMods);
@@ -1517,8 +1733,7 @@ function init() {
   });
   $("mods-all-versions").addEventListener("change", renderMods);
   onSegmented("mods-filter", (btn) => {
-    modsFilter = btn.dataset.filter;
-    for (const b of $("mods-filter").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b === btn));
+    setModsFilter(btn.dataset.filter);
     renderMods();
   });
 
@@ -1538,6 +1753,8 @@ function init() {
     renderQueue();
   });
   $("add-loader").addEventListener("change", updateSubmit);
+  $("add-client_side").addEventListener("change", renderQueue);
+  $("add-server_side").addEventListener("change", updateSubmit);
   $("add-mc_version").addEventListener("input", updateSubmit);
   $("add-submit").addEventListener("click", submitUpload);
 

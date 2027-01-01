@@ -1,5 +1,6 @@
 import hashlib
 from pathlib import Path
+from uuid import uuid4
 
 import requests
 
@@ -33,14 +34,15 @@ def apply_sync_plan(
 def _download_one(
     entry: ModEntry, dest: Path, session: requests.Session, reporter: ProgressReporter | None
 ) -> None:
-    tmp_path = dest.with_name(dest.name + ".part")
+    # Не удлиняем имя JAR и не затираем локальный файл с суффиксом .part.
+    tmp_path = dest.with_name(f".{uuid4().hex}.part")
     digest = hashlib.sha256()
 
     try:
         with session.get(entry.url, stream=True, timeout=30) as resp:
             resp.raise_for_status()
             downloaded = 0
-            with tmp_path.open("wb") as f:
+            with tmp_path.open("xb") as f:
                 for chunk in resp.iter_content(chunk_size=64 * 1024):
                     if not chunk:
                         continue
@@ -60,4 +62,8 @@ def _download_one(
             f"Хеш {entry.file_name} не совпал с манифестом — скачивание повреждено или подменено"
         )
 
-    tmp_path.replace(dest)
+    try:
+        tmp_path.replace(dest)
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
+        raise
