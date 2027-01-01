@@ -61,6 +61,9 @@ class RemoteFS:
     def rename(self, src: str, dst: str) -> None:
         raise NotImplementedError
 
+    def remove(self, path: str) -> None:
+        raise NotImplementedError
+
     def mkdirs(self, path: str) -> None:
         raise NotImplementedError
 
@@ -145,6 +148,9 @@ class FtpFS(RemoteFS):
 
     def rename(self, src: str, dst: str) -> None:
         self._call(self._ftp.rename, self._abs(src), self._abs(dst))
+
+    def remove(self, path: str) -> None:
+        self._call(self._ftp.delete, self._abs(path))
 
     def mkdirs(self, path: str) -> None:
         current = ""
@@ -266,6 +272,9 @@ class SftpFS(RemoteFS):
 
     def rename(self, src: str, dst: str) -> None:
         self._call(self._sftp.posix_rename, self._abs(src), self._abs(dst))
+
+    def remove(self, path: str) -> None:
+        self._call(self._sftp.remove, self._abs(path))
 
     def mkdirs(self, path: str) -> None:
         current = ""

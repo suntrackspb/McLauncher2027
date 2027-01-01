@@ -1,6 +1,7 @@
 """Синхронизация дополнений поверх установленной вручную серверной сборки."""
 
 import hashlib
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Annotated, Literal
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
 MODS_DIR = "mods"
 REMOVED_DIR = "mods_removed"
 LEDGER = "mclauncher-overlay.json"
+PREVIOUS = f"{LEDGER}.previous"
 
 
 def _jar(name: str) -> str:
@@ -56,8 +58,27 @@ class _Ledger(BaseModel, extra="forbid"):
 
     def save(self, fs: RemoteFS) -> None:
         temp = f"{LEDGER}.{uuid4().hex}.tmp"
-        fs.write(temp, self.model_dump_json().encode())
-        fs.rename(temp, LEDGER)
+        data = self.model_dump_json().encode()
+        fs.write(temp, data)
+        if fs.read(temp) != data:
+            raise RemoteError("Журнал ZIP повреждён при передаче")
+        try:
+            fs.rename(temp, LEDGER)
+        except RemoteError:
+            # Некоторые хостинги разрешают rename только в свободное имя.
+            # При обрыве между переносами plan() прочитает прежний журнал.
+            root = _names(fs, "")
+            if not {LEDGER, temp} <= root or PREVIOUS in root:
+                raise
+            fs.rename(LEDGER, PREVIOUS)
+            try:
+                fs.rename(temp, LEDGER)
+            except RemoteError:
+                with suppress(RemoteError):
+                    if LEDGER not in _names(fs, ""):
+                        fs.rename(PREVIOUS, LEDGER)
+                raise
+            fs.remove(PREVIOUS)
 
 
 def _stamp() -> str:
@@ -88,11 +109,17 @@ class OverlayPlan:
     disabled: set[str]
     active: dict[str, str]
     dirty: bool
+    recovery: Literal["restore", "discard"] | None = None
 
     def fingerprint(self) -> list:
-        return [self.ledger.model_dump(), self.wanted, sorted(self.disabled), self.active]
+        return [self.ledger.model_dump(), self.wanted, sorted(self.disabled), self.active, self.recovery]
 
     def apply(self, fs: RemoteFS, report: "SyncReport") -> None:
+        # Прерванную замену завершаем только при применении проверенного плана.
+        if self.recovery == "restore":
+            fs.rename(PREVIOUS, LEDGER)
+        elif self.recovery == "discard":
+            fs.remove(PREVIOUS)
         if not (report.mods_remove or report.mods_upload or report.mods_restore):
             if self.dirty:
                 self.ledger.save(fs)
@@ -148,9 +175,11 @@ def plan(
 ) -> OverlayPlan:
     root = _names(fs, "")
     try:
-        ledger = _Ledger.model_validate_json(fs.read(LEDGER)) if LEDGER in root else _Ledger(
-            version=1, extras={}, disabled={},
-        )
+        previous = _Ledger.model_validate_json(fs.read(PREVIOUS)) if PREVIOUS in root else None
+        if LEDGER in root:
+            ledger = _Ledger.model_validate_json(fs.read(LEDGER))
+        else:
+            ledger = previous or _Ledger(version=1, extras={}, disabled={})
         wanted = _Extras.validate_python({m.file_name: m.file_hash for m in mods})
     except ValidationError as exc:
         raise RemoteError("Повреждён журнал ZIP или некорректны данные дополнений") from exc
@@ -175,6 +204,8 @@ def plan(
     entries = _names(fs, MODS_DIR) if MODS_DIR in root else set()
     active = {n: _hash(fs.read(f"{MODS_DIR}/{n}")) for n in names & entries}
     result = OverlayPlan(ledger, wanted, set(disabled), active, dirty)
+    if previous is not None:
+        result.recovery = "discard" if LEDGER in root else "restore"
     for name in sorted(names):
         actual = active.get(name)
         backup = ledger.disabled.get(name)

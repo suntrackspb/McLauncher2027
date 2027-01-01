@@ -37,6 +37,9 @@ class LocalFS(RemoteFS):
         self.moves.append((src, dst))
         (self.root / src).replace(self.root / dst)
 
+    def remove(self, path):
+        (self.root / path).unlink()
+
 
 @pytest.fixture
 def fs(tmp_path, monkeypatch):
@@ -56,6 +59,97 @@ def _mod(name="extra.jar", data=b"one"):
 
 def _sync(fs, *mods, disabled=(), apply=True, **kwargs):
     return server_sync.sync(fs, list(mods), overlay_disabled=list(disabled), apply=apply, **kwargs)
+
+
+@pytest.fixture
+def sftp(fs, monkeypatch):
+    """Хостинг не поддерживает замену файла через rename."""
+    rename = fs.rename
+
+    def no_replace(src, dst):
+        if fs.exists(dst):
+            raise RemoteError("failure")
+        rename(src, dst)
+
+    monkeypatch.setattr(fs, "rename", no_replace)
+    return fs
+
+
+def test_sftp_no_overwrite_repeated_sync_and_restore(sftp):
+    original, updated = _mod(), _mod(data=b"two")
+    _sync(sftp, original, disabled=["base.jar"])
+    assert not sftp.exists("mods/base.jar")
+    assert json.loads(sftp.read(server_overlay.LEDGER))["extras"] == {"extra.jar": original.file_hash}
+    _sync(sftp, updated, disabled=["base.jar"])
+    assert sftp.read("mods/extra.jar") == mod_storage.read_mod_file(updated.file_hash)
+    sftp.moves.clear()
+    assert _sync(sftp, updated, disabled=["base.jar"]).mods_ok == ["extra.jar"]
+    assert not sftp.moves
+    result = _sync(sftp)
+    assert result.mods_restore == ["base.jar"]
+    assert result.mods_remove == ["extra.jar"]
+    assert sftp.read("mods/base.jar") == b"base"
+    assert sftp.read("mods/other.jar") == b"other"
+    assert not sftp.exists("mods/extra.jar")
+    state = json.loads(sftp.read(server_overlay.LEDGER))
+    assert not state["extras"] and not state["disabled"] and not state.get("uploading")
+
+
+def test_sftp_recovers_after_publish_before_cleanup(sftp, monkeypatch):
+    mod = _mod()
+
+    def disconnect(path):
+        raise RemoteError("connection lost")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sftp, "remove", disconnect)
+        with pytest.raises(RemoteError, match="connection lost"):
+            _sync(sftp, mod)
+
+    published = sftp.read(server_overlay.LEDGER)
+    preview = _sync(sftp, mod, apply=False)
+    assert sftp.exists(server_overlay.PREVIOUS)
+    _sync(sftp, mod, expected_plan_id=preview.plan_id)
+    assert not sftp.exists(server_overlay.PREVIOUS)
+    assert sftp.read(server_overlay.LEDGER) == published
+    assert _sync(sftp).mods_remove == ["extra.jar"]
+
+
+@pytest.mark.parametrize("publication", [1, 2], ids=["before_jar_moves", "after_jar_moves"])
+def test_sftp_recovers_missing_ledger_during_publication(sftp, monkeypatch, publication):
+    _sync(sftp, _mod(), disabled=["base.jar"])
+    updated = _mod(data=b"two")
+    rename = sftp.rename
+    backups = []
+
+    def disconnect(src, dst):
+        if len(backups) == publication:
+            raise RemoteError("connection lost")
+        rename(src, dst)
+        if src == server_overlay.LEDGER:
+            backups.append(dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sftp, "rename", disconnect)
+        with pytest.raises(RemoteError, match="connection lost"):
+            _sync(sftp, updated, disabled=["other.jar"])
+
+    assert not sftp.exists(server_overlay.LEDGER)
+    assert sftp.exists(backups[-1])
+    sftp.moves.clear()
+    preview = _sync(sftp, updated, disabled=["other.jar"], apply=False)
+    assert not sftp.moves
+    _sync(sftp, updated, disabled=["other.jar"], expected_plan_id=preview.plan_id)
+    assert sftp.read("mods/extra.jar") == mod_storage.read_mod_file(updated.file_hash)
+    assert sftp.read("mods/base.jar") == b"base"
+    assert not sftp.exists("mods/other.jar")
+    state = json.loads(sftp.read(server_overlay.LEDGER))
+    assert state["extras"] == {"extra.jar": updated.file_hash}
+    assert set(state["disabled"]) == {"other.jar"}
+    result = _sync(sftp)
+    assert result.mods_remove == ["extra.jar"]
+    assert result.mods_restore == ["other.jar"]
+    assert sftp.read("mods/other.jar") == b"other"
 
 
 def test_overlay_only_reads_targets_and_restores_base_on_profile_change(fs):
